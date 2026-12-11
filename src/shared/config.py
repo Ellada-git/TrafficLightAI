@@ -3,7 +3,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL
 
@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     db_pool_timeout_s: int = 30
     db_echo: bool = False
 
+    jwt_secret: SecretStr | None = None
+    jwt_algorithm: str = "HS256"
+    jwt_expire_minutes: int = Field(default=480, gt=0)
+    bcrypt_rounds: int = Field(default=12, ge=4, le=16)
+
     @property
     def sqlalchemy_url(self) -> URL:
         return URL.create(
@@ -43,7 +48,6 @@ class Settings(BaseSettings):
             port=self.db_port,
             database=self.db_name,
         )
-
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
