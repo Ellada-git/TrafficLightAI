@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.server.application.notify import NotifyKind, notify
 from src.shared.config import get_settings
 from src.shared.db import get_async_session
 from src.shared.models import AppRole, AppUser, EventLog, EventType, UserRole
@@ -138,16 +139,17 @@ async def record_event(
             f"Тип события {code.value} отсутствует в справочнике event_type "
             "(примените scripts/database/002_reference_data.sql)"
         )
-    session.add(
-        EventLog(
-            event_type_id=event_type_id,
-            app_user_id=app_user_id,
-            traffic_object_id=traffic_object_id,
-            details=details[:500] if details else None,
-        )
+    event = EventLog(
+        event_type_id=event_type_id,
+        app_user_id=app_user_id,
+        traffic_object_id=traffic_object_id,
+        details=details[:500] if details else None,
     )
+    session.add(event)
+    await session.flush()
+    await notify(session, NotifyKind.EVENT, event.event_log_id)
 
-# Аутентификация (UC-1)
+# Аутентификация
 async def authenticate(
     session: AsyncSession, login: str, password: str
 ) -> UserInfo:
