@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from src.server.application.pg_listener import PgListener
 from src.server.application.routers import (
     auth,
+    control,
     network,
     reference,
     signals,
@@ -32,7 +33,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="TrafficLightAI API",
     description="API системы интеллектуального управления светофорами",
-    version="0.5.0",
+    version="0.6.0",
     lifespan=lifespan,
 )
 
@@ -41,6 +42,7 @@ app.include_router(users.router, prefix=API_PREFIX)
 app.include_router(reference.router, prefix=API_PREFIX)
 app.include_router(network.router, prefix=API_PREFIX)
 app.include_router(signals.router, prefix=API_PREFIX)
+app.include_router(control.router, prefix=API_PREFIX)
 app.include_router(ws.router, prefix=API_PREFIX)
 
 @app.get("/")

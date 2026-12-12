@@ -26,6 +26,8 @@ from PySide6.QtWidgets import (
 
 from src.client.services.demo_data import DataProvider, MockDataProvider
 from src.client.services.settings import HEALTH_PATH, ConnectionSettings
+from src.client.ui.dialogs.decision_dialog import DecisionDialog, select_decision
+from src.client.ui.dialogs.manual_control_dialog import ManualControlDialog
 from src.client.ui.login_window import ROLE_LABELS, SYSTEM_NAME, UserSession
 from src.client.ui.screens.object_screen import ObjectScreen
 from src.client.ui.screens.overview_screen import OverviewScreen
@@ -349,21 +351,74 @@ class MainWindow(QMainWindow):
             self._stack.setCurrentIndex(self._overview_row)
 
     def _on_manual_control_requested(self, object_id: int) -> None:
-        self._show_pending_feature(
-            "Ручное управление",
-            f"Переход на ручное управление объектом № {object_id} будет подключён "
-            "после появления соответствующих запросов к серверу.",
+        detail = self._provider.object_detail(object_id)
+        if detail is None:
+            self._show_message("Ручное управление", "Данные по объекту не получены.", QMessageBox.Icon.Warning)
+            return
+        if not detail.is_controllable:
+            self._show_message(
+                "Ручное управление",
+                "Объект вне зоны покрытия системы: ручное управление недоступно.",
+                QMessageBox.Icon.Information,
+            )
+            return
+
+        if detail.control_state_code != "MANUAL":
+            if not self._confirm_takeover(detail.name):
+                return
+            result = self._provider.take_over(object_id, None)
+            self._refresh_screens()
+            if not result.ok:
+                self._show_message("Ручное управление", result.message, QMessageBox.Icon.Warning)
+                return
+            detail = self._provider.object_detail(object_id)
+            if detail is None:
+                return
+
+        dialog = ManualControlDialog(self._provider, detail, self)
+        dialog.exec()
+        self._refresh_screens()
+        if dialog.outcome:
+            self.statusBar().showMessage(dialog.result_message, 5000)
+
+    def _confirm_takeover(self, name: str) -> bool:
+        box = QMessageBox(
+            QMessageBox.Icon.Warning,
+            "Переход на ручное управление",
+            f"Перейти на ручное управление объектом «{name}»?\n\n"
+            "Автоматика для объекта будет остановлена, ожидающие решения системы отменены.",
+            QMessageBox.StandardButton.NoButton,
+            self,
         )
+        go = box.addButton("Перейти", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        return box.clickedButton() is go
 
     def _on_decision_requested(self, object_id: int) -> None:
-        self._show_pending_feature(
-            "Решение системы",
-            f"Просмотр, подтверждение и отклонение решений по объекту № {object_id} "
-            "будут подключены после появления соответствующих запросов к серверу.",
-        )
+        detail = self._provider.object_detail(object_id)
+        decision = select_decision(detail) if detail is not None else None
+        if detail is None or decision is None:
+            self._show_message(
+                "Решение системы", "По объекту ещё нет решений системы.", QMessageBox.Icon.Information
+            )
+            return
+        dialog = DecisionDialog(self._provider, detail, decision, self)
+        dialog.exec()
+        self._refresh_screens()
+        if dialog.outcome == "confirmed":
+            self.statusBar().showMessage("Решение подтверждено и передано контроллеру", 5000)
+        elif dialog.outcome == "rejected":
+            self.statusBar().showMessage("Решение отклонено", 5000)
 
-    def _show_pending_feature(self, title: str, text: str) -> None:
-        box = QMessageBox(QMessageBox.Icon.Information, title, text, QMessageBox.StandardButton.NoButton, self)
+    def _refresh_screens(self) -> None:
+        if self._object_screen is not None:
+            self._object_screen.refresh()
+        if self._overview is not None:
+            self._overview.refresh()
+
+    def _show_message(self, title: str, text: str, icon: QMessageBox.Icon) -> None:
+        box = QMessageBox(icon, title, text, QMessageBox.StandardButton.NoButton, self)
         box.addButton("Закрыть", QMessageBox.ButtonRole.AcceptRole)
         box.exec()
 

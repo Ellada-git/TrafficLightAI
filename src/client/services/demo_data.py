@@ -3,9 +3,9 @@ from __future__ import annotations
 import math
 import random
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 
 
 @dataclass(frozen=True)
@@ -90,13 +90,86 @@ _WAIT_OBJECT_IDS = (1, 2, 3, 5)
 _WAIT_POINTS = 12
 _WAIT_STEP_MIN = 30
 
+_DEMO_USER_ID = 1
+_PENDING = "AWAITING_CONFIRMATION"
+_PROPOSAL_DELAY_S = 30
+_EXTRA_ID_BASE = 10_000
+_VALIDATION_CODES = ("TIMING", "TOPOLOGY", "APPLICABILITY")
+
 def _clamp(value: float, low: int, high: int) -> int:
     return int(max(low, min(high, round(value))))
+
+@dataclass(frozen=True)
+class ValidationItem:
+    validation_check: str
+    passed: bool
+    is_blocking: bool = True
+    details: str | None = None
+
+@dataclass(frozen=True)
+class ValidationReport:
+    items: tuple[ValidationItem, ...] = ()
+    control_decision_id: int | None = None
+
+    @property
+    def is_admissible(self) -> bool:
+        return all(item.passed or not item.is_blocking for item in self.items)
+
+    @property
+    def has_warnings(self) -> bool:
+        return any(not item.passed and not item.is_blocking for item in self.items)
+
+@dataclass(frozen=True)
+class ActionResult:
+    ok: bool
+    message: str
+
+@dataclass(frozen=True)
+class DecisionPhaseInput:
+    sequence_no: int
+    phase_id: int
+    green_s: int
+
+    def to_payload(self) -> dict[str, int]:
+        return {
+            "sequence_no": self.sequence_no,
+            "phase_id": self.phase_id,
+            "green_s": self.green_s,
+        }
+
+@dataclass(frozen=True)
+class ManualCommandRequest:
+    traffic_object_id: int
+    phases: tuple[DecisionPhaseInput, ...]
+    offset_s: int | None = None
+    note: str | None = None
+    confirm_warnings: bool = False
+
+    def to_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "traffic_object_id": self.traffic_object_id,
+            "phases": [phase.to_payload() for phase in self.phases],
+            "confirm_warnings": self.confirm_warnings,
+        }
+        if self.offset_s is not None:
+            payload["offset_s"] = self.offset_s
+        if self.note:
+            payload["note"] = self.note
+        return payload
 
 class MockDataProvider:
     def __init__(self, seed: int | None = None) -> None:
         self._seed = seed
+        self._state_override: dict[int, tuple[str, datetime]] = {}
+        self._patches: dict[int, dict[str, Any]] = {}
+        self._extra: dict[int, list[ControlDecisionRead]] = {}
+        self._extra_owner: dict[int, int] = {}
+        self._overview_text: dict[int, str] = {}
+        self._next_proposal: dict[int, datetime] = {}
+        self._events: list[NotificationRow] = []
+        self._serial = 0
 
+    # Обзор сети
     def snapshot(self) -> OverviewSnapshot:
         now = datetime.now().replace(microsecond=0)
         seed = self._seed if self._seed is not None else int(time.time() // 5)
@@ -107,6 +180,8 @@ class MockDataProvider:
         loads: dict[int, int] = {}
         short_names: dict[int, str] = {}
         for oid, name, short, state, data_ok, queue, decision, x, y, load in _OBJECTS:
+            state = self._state_override.get(oid, (state, now))[0]
+            decision = self._overview_text.get(oid, decision)
             queue_m = None if queue is None else float(round(queue * rng.uniform(0.85, 1.15)))
             pct = _clamp(load + rng.randint(-6, 6), 5, 98)
             loads[oid] = pct
@@ -119,7 +194,7 @@ class MockDataProvider:
             for a, b in _LINKS
         )
 
-        notifications = tuple(
+        base_notifications = tuple(
             NotificationRow(
                 occurred_at=now - timedelta(minutes=minutes),
                 severity=severity,
@@ -129,6 +204,7 @@ class MockDataProvider:
             )
             for minutes, severity, event, object_id, unread in _NOTIFICATIONS
         )
+        notifications = (*self._events, *base_notifications)[:8]
 
         moments = [
             now - timedelta(minutes=_WAIT_STEP_MIN * (_WAIT_POINTS - 1 - i))
@@ -160,9 +236,225 @@ class MockDataProvider:
             unread_count=sum(1 for item in notifications if not item.is_read),
         )
 
+    # Объект
     def object_detail(self, object_id: int) -> TrafficObjectDetail | None:
-        """Подробные данные светофорного объекта для экрана S04."""
-        return _build_object_detail(object_id, self._seed)
+        detail = _build_object_detail(object_id, self._seed)
+        if detail is None:
+            return None
+        return self._overlay(detail)
+
+    # Действия оператора
+    def confirm_decision(self, decision_id: int, note: str | None = None) -> ActionResult:
+        found = self._find_decision(decision_id)
+        if found is None:
+            return ActionResult(False, "Решение не найдено.")
+        detail, decision = found
+        if decision.decision_status_code != _PENDING:
+            return ActionResult(False, "Решение уже обработано и не ожидает подтверждения.")
+        if not decision.validation_report().is_admissible:
+            return ActionResult(False, "Решение не прошло проверку допустимости и не может быть подтверждено.")
+        self._patches[decision_id] = {
+            "decision_status_code": "SENT",
+            "decided_by": _DEMO_USER_ID,
+            "decided_at": _now(),
+        }
+        self._after_decision(detail.traffic_object_id, "Подтверждено оператором",
+                             "info", "Решение подтверждено оператором")
+        return ActionResult(True, "Решение подтверждено и передано контроллеру.")
+
+    def reject_decision(self, decision_id: int, reason: str) -> ActionResult:
+        found = self._find_decision(decision_id)
+        if found is None:
+            return ActionResult(False, "Решение не найдено.")
+        detail, decision = found
+        if decision.decision_status_code != _PENDING:
+            return ActionResult(False, "Решение уже обработано и не ожидает подтверждения.")
+        self._patches[decision_id] = {
+            "decision_status_code": "REJECTED_BY_OPERATOR",
+            "reject_reason": reason[:300],
+            "decided_by": _DEMO_USER_ID,
+            "decided_at": _now(),
+        }
+        self._after_decision(detail.traffic_object_id, "Отклонено оператором",
+                             "warning", "Решение отклонено")
+        return ActionResult(True, "Решение отклонено. Объект продолжает работу по действующей программе.")
+
+    def take_over(self, object_id: int, note: str | None = None) -> ActionResult:
+        detail = self.object_detail(object_id)
+        if detail is None:
+            return ActionResult(False, "Объект не найден.")
+        if detail.control_state_code == "MANUAL":
+            return ActionResult(True, "Объект уже находится на ручном управлении.")
+        if not detail.is_controllable:
+            return ActionResult(
+                False,
+                "Объект вне зоны покрытия системы: ручное управление недоступно.",
+            )
+        now = _now()
+        self._state_override[object_id] = ("MANUAL", now)
+        for decision in detail.decisions:
+            if decision.decision_status_code == _PENDING:
+                self._patches[decision.control_decision_id] = {"decision_status_code": "CANCELLED"}
+        self._overview_text[object_id] = "Ручное управление"
+        self._next_proposal.pop(object_id, None)
+        self._push_event(object_id, "info", "Перехват управления оператором")
+        return ActionResult(True, "Управление перехвачено. Автоматика для объекта остановлена.")
+
+    def release_manual(self, object_id: int, note: str | None = None) -> ActionResult:
+        detail = self.object_detail(object_id)
+        if detail is None:
+            return ActionResult(False, "Объект не найден.")
+        if detail.control_state_code != "MANUAL":
+            return ActionResult(False, "Объект не находится на ручном управлении.")
+        now = _now()
+        self._state_override[object_id] = ("DECISION_SUPPORT", now)
+        self._overview_text[object_id] = "—"
+        self._next_proposal[object_id] = now + timedelta(seconds=_PROPOSAL_DELAY_S)
+        self._push_event(object_id, "info", "Возврат в режим поддержки принятия решений")
+        return ActionResult(True, "Объект возвращён в режим поддержки принятия решений.")
+
+    def preview_manual(self, request: ManualCommandRequest) -> ValidationReport:
+        detail = self.object_detail(request.traffic_object_id)
+        if detail is None:
+            return ValidationReport(items=(
+                ValidationItem("APPLICABILITY", False, True, "Объект не найден"),
+            ))
+        return _validate_manual(detail, request)
+
+    def send_manual(self, request: ManualCommandRequest) -> ActionResult:
+        detail = self.object_detail(request.traffic_object_id)
+        if detail is None:
+            return ActionResult(False, "Объект не найден.")
+        report = _validate_manual(detail, request)
+        if not report.is_admissible:
+            return ActionResult(False, "Команда не прошла проверку допустимости и не передана контроллеру.")
+        if report.has_warnings and not request.confirm_warnings:
+            return ActionResult(
+                False,
+                "Команда содержит предупреждения: подтвердите передачу команды с предупреждениями.",
+            )
+        oid = detail.traffic_object_id
+        now = _now()
+        decision_id = self._new_decision_id(oid)
+        decision = ControlDecisionRead(
+            control_decision_id=decision_id,
+            traffic_object_id=oid,
+            observed_at=None,
+            created_at=now,
+            control_method_code="MANUAL",
+            arbitration_rule_code="OPERATOR_COMMAND",
+            decision_status_code="SENT",
+            offset_s=request.offset_s,
+            decided_by=_DEMO_USER_ID,
+            decided_at=now,
+            reject_reason=None,
+            phases=tuple(
+                DecisionPhaseRead(p.sequence_no, p.phase_id, p.green_s, decision_id)
+                for p in request.phases
+            ),
+            validations=tuple(
+                DecisionValidationRead(
+                    i.validation_check, i.passed, i.is_blocking, i.details, decision_id
+                )
+                for i in report.items
+            ),
+        )
+        self._extra.setdefault(oid, []).insert(0, decision)
+        self._push_event(oid, "info", "Команда оператора передана контроллеру")
+        if report.has_warnings:
+            return ActionResult(True, "Команда передана контроллеру (с предупреждениями).")
+        return ActionResult(True, "Команда передана контроллеру.")
+
+    # Внутренние методы
+    def _overlay(self, detail: TrafficObjectDetail) -> TrafficObjectDetail:
+        oid = detail.traffic_object_id
+        now = _now()
+        state, changed_at = self._state_override.get(
+            oid, (detail.control_state_code, detail.state_changed_at)
+        )
+        decisions = self._merged_decisions(detail)
+        if (
+            state == "DECISION_SUPPORT"
+            and not any(d.decision_status_code == _PENDING for d in decisions)
+            and now >= self._next_proposal.get(oid, datetime.max)
+        ):
+            self._add_proposal(detail, now)
+            self._next_proposal.pop(oid, None)
+            decisions = self._merged_decisions(detail)
+        return replace(
+            detail,
+            control_state_code=state,
+            state_changed_at=changed_at,
+            decisions=decisions,
+        )
+
+    def _merged_decisions(self, detail: TrafficObjectDetail) -> tuple[ControlDecisionRead, ...]:
+        oid = detail.traffic_object_id
+        merged = (*self._extra.get(oid, ()), *detail.decisions)
+        return tuple(self._patched(d) for d in merged)
+
+    def _patched(self, decision: ControlDecisionRead) -> ControlDecisionRead:
+        patch = self._patches.get(decision.control_decision_id)
+        return replace(decision, **patch) if patch else decision
+
+    def _new_decision_id(self, object_id: int) -> int:
+        self._serial += 1
+        decision_id = _EXTRA_ID_BASE + self._serial
+        self._extra_owner[decision_id] = object_id
+        return decision_id
+
+    def _add_proposal(self, detail: TrafficObjectDetail, now: datetime) -> None:
+        oid = detail.traffic_object_id
+        decision_id = self._new_decision_id(oid)
+        phases: list[DecisionPhaseRead] = []
+        for number, phase in enumerate(detail.signal_program.phases, start=1):
+            delta = ((decision_id * 3 + oid + number) % 9) - 4
+            green = max(phase.min_green_s, min(phase.max_green_s, phase.default_green_s + delta))
+            phases.append(DecisionPhaseRead(number, phase.phase_id, green, decision_id))
+        decision = ControlDecisionRead(
+            control_decision_id=decision_id,
+            traffic_object_id=oid,
+            observed_at=now - timedelta(seconds=2),
+            created_at=now,
+            control_method_code="DQL",
+            arbitration_rule_code="DQL_WITH_ASCT_OFFSET",
+            decision_status_code=_PENDING,
+            offset_s=(oid * 3) % 20,
+            decided_by=None,
+            decided_at=None,
+            reject_reason=None,
+            phases=tuple(phases),
+            validations=tuple(
+                DecisionValidationRead(code, True, True, None, decision_id)
+                for code in _VALIDATION_CODES
+            ),
+        )
+        self._extra.setdefault(oid, []).insert(0, decision)
+        self._overview_text[oid] = "Ожидает подтверждения"
+
+    def _find_decision(self, decision_id: int) -> tuple[TrafficObjectDetail, ControlDecisionRead] | None:
+        oid = self._extra_owner.get(decision_id, decision_id // 100)
+        detail = self.object_detail(oid)
+        if detail is None:
+            return None
+        for decision in detail.decisions:
+            if decision.control_decision_id == decision_id:
+                return detail, decision
+        return None
+
+    def _after_decision(self, object_id: int, overview_text: str,
+                        severity: str, event: str) -> None:
+        self._overview_text[object_id] = overview_text
+        self._next_proposal[object_id] = _now() + timedelta(seconds=_PROPOSAL_DELAY_S)
+        self._push_event(object_id, severity, event)
+
+    def _push_event(self, object_id: int, severity: str, event: str) -> None:
+        short = _OBJECT_BY_ID[object_id][2]
+        self._events.insert(0, NotificationRow(_now(), severity, event, short, False))
+        del self._events[5:]
+
+def _now() -> datetime:
+    return datetime.now().replace(microsecond=0)
 
 QueueSeries = WaitSeries  # ряд значений по подходу: (название, значения)
 
@@ -207,6 +499,7 @@ class PhaseRead:
     yellow_s: int
     all_red_s: int
     signal_group_ids: tuple[int, ...]
+    signal_program_id: int = 0
 
 @dataclass(frozen=True)
 class SignalProgramRead:
@@ -222,6 +515,7 @@ class SafetyLimitRead:
     max_cycle_s: int
     max_observation_age_s: int
     min_data_confidence: float
+    traffic_object_id: int = 0
 
 @dataclass(frozen=True)
 class SignalStateRead:
@@ -239,12 +533,14 @@ class LaneMeasurementRead:
     mean_wait_s: float
     is_congested: bool
     data_confidence: float
+    density_veh_km: float | None = None
 
 @dataclass(frozen=True)
 class DecisionPhaseRead:
     sequence_no: int
     phase_id: int
     green_s: int
+    control_decision_id: int = 0
 
 @dataclass(frozen=True)
 class DecisionValidationRead:
@@ -252,6 +548,7 @@ class DecisionValidationRead:
     passed: bool
     is_blocking: bool
     details: str | None
+    control_decision_id: int = 0
 
 @dataclass(frozen=True)
 class ControlDecisionRead:
@@ -268,6 +565,15 @@ class ControlDecisionRead:
     reject_reason: str | None
     phases: tuple[DecisionPhaseRead, ...]
     validations: tuple[DecisionValidationRead, ...]
+
+    def validation_report(self) -> ValidationReport:
+        return ValidationReport(
+            control_decision_id=self.control_decision_id,
+            items=tuple(
+                ValidationItem(v.validation_check_code, v.passed, v.is_blocking, v.details)
+                for v in self.validations
+            ),
+        )
 
 @dataclass(frozen=True)
 class TrafficObjectDetail:
@@ -294,12 +600,91 @@ class TrafficObjectDetail:
     queue_history: tuple[QueueSeries, ...]
     decisions: tuple[ControlDecisionRead, ...]
     updated_at: datetime
+    intersection_id: int = 0
+    traffic_complex_id: int | None = None
 
 class ObjectDetailProvider(Protocol):
     def object_detail(self, object_id: int) -> TrafficObjectDetail | None: ...
 
-class DataProvider(OverviewProvider, ObjectDetailProvider, Protocol):
+
+class ControlActions(Protocol):
+    def confirm_decision(self, decision_id: int, note: str | None = None) -> ActionResult: ...
+
+    def reject_decision(self, decision_id: int, reason: str) -> ActionResult: ...
+
+    def take_over(self, object_id: int, note: str | None = None) -> ActionResult: ...
+
+    def release_manual(self, object_id: int, note: str | None = None) -> ActionResult: ...
+
+    def preview_manual(self, request: ManualCommandRequest) -> ValidationReport: ...
+
+    def send_manual(self, request: ManualCommandRequest) -> ActionResult: ...
+
+
+class DataProvider(OverviewProvider, ObjectDetailProvider, ControlActions, Protocol):
     """Полный поставщик данных клиента."""
+
+def _cut(parts: list[str]) -> str:
+    return "; ".join(parts)[:300]
+
+
+def _validate_manual(detail: TrafficObjectDetail, request: ManualCommandRequest) -> ValidationReport:
+    program = detail.signal_program
+    limit = detail.safety_limit
+    by_id = {p.phase_id: p for p in program.phases}
+    ordered = sorted(request.phases, key=lambda i: i.sequence_no)
+    known = [(item, by_id[item.phase_id]) for item in ordered if item.phase_id in by_id]
+
+    cycle = sum(item.green_s + phase.yellow_s + phase.all_red_s for item, phase in known)
+    timing: list[str] = []
+    for item, phase in known:
+        if item.green_s < phase.min_green_s:
+            timing.append(
+                f"фаза {phase.phase_no}: зелёный {item.green_s} с ниже минимума {phase.min_green_s} с"
+            )
+        elif item.green_s > phase.max_green_s:
+            timing.append(
+                f"фаза {phase.phase_no}: зелёный {item.green_s} с выше максимума {phase.max_green_s} с"
+            )
+        wait = cycle - item.green_s - phase.yellow_s
+        if wait > limit.max_wait_s:
+            timing.append(
+                f"фаза {phase.phase_no}: ожидание {wait} с выше предельного {limit.max_wait_s} с"
+            )
+    if known and not (limit.min_cycle_s <= cycle <= limit.max_cycle_s):
+        timing.append(f"цикл {cycle} с вне диапазона {limit.min_cycle_s}–{limit.max_cycle_s} с")
+
+    ids = [item.phase_id for item in ordered]
+    topology: list[str] = []
+    if len(set(ids)) != len(ids):
+        topology.append("одна и та же фаза указана дважды")
+    unknown = [i for i in ids if i not in by_id]
+    if unknown:
+        topology.append("неизвестные фазы: " + ", ".join(str(i) for i in unknown))
+    missing = [p.phase_no for p in program.phases if p.phase_id not in ids]
+    if missing:
+        topology.append("в команде нет фаз: " + ", ".join(str(n) for n in missing))
+
+    applicability: list[str] = []
+    if detail.control_state_code != "MANUAL":
+        applicability.append("объект не переведён на ручное управление")
+    if not detail.is_controllable:
+        applicability.append("объект вне зоны покрытия системы")
+
+    return ValidationReport(items=(
+        ValidationItem(
+            "TIMING", not timing, False,
+            _cut(timing) if timing else "Длительности и цикл в допустимых пределах",
+        ),
+        ValidationItem(
+            "TOPOLOGY", not topology, True,
+            _cut(topology) if topology else "Промежуточные такты программы не изменялись",
+        ),
+        ValidationItem(
+            "APPLICABILITY", not applicability, True,
+            _cut(applicability) if applicability else "Объект находится на ручном управлении",
+        ),
+    ))
 
 _NETWORK_NAME = "Учебная дорожная сеть"
 _COMPLEX_BY_OBJECT = {1: "Центральный комплекс", 2: "Центральный комплекс", 3: "Центральный комплекс",
@@ -318,8 +703,8 @@ def _build_program(oid: int) -> SignalProgramRead:
     green_ew = 24 + (oid % 2) * 6
     groups = {no: oid * 10 + no for no in (1, 2, 3, 4)}
     phases = (
-        PhaseRead(oid * 10 + 1, 1, "Север–Юг", 10, green_ns, 60, 3, 2, (groups[1], groups[3])),
-        PhaseRead(oid * 10 + 2, 2, "Запад–Восток", 10, green_ew, 60, 3, 2, (groups[2], groups[4])),
+        PhaseRead(oid * 10 + 1, 1, "Север–Юг", 10, green_ns, 60, 3, 2, (groups[1], groups[3]), oid),
+        PhaseRead(oid * 10 + 2, 2, "Запад–Восток", 10, green_ew, 60, 3, 2, (groups[2], groups[4]), oid),
     )
     return SignalProgramRead(oid, "Основная программа", False, phases)
 
@@ -343,7 +728,7 @@ def _build_decisions(oid: int, state: str, anchor: datetime,
         plan = [("SENT", "DQL"), ("SENT", "ASCT"), ("SENT", "DQL"),
                 ("REJECTED_BY_VALIDATION", "DQL"), ("SENT", "DQL"), ("SENT", "ASCT")]
     elif state == "DECISION_SUPPORT":
-        first = "AWAITING_CONFIRMATION" if oid == 2 else "CONFIRMED"
+        first = _PENDING if oid == 2 else "CONFIRMED"
         plan = [(first, "DQL"), ("REJECTED_BY_OPERATOR", "ASCT"), ("CONFIRMED", "DQL"),
                 ("CONFIRMED", "DQL"), ("REJECTED_BY_VALIDATION", "DQL"), ("CONFIRMED", "ASCT")]
     elif state == "MANUAL":
@@ -353,18 +738,18 @@ def _build_decisions(oid: int, state: str, anchor: datetime,
 
     arbitration = {"DQL": "DQL_WITH_ASCT_OFFSET", "ASCT": "ASCT_RULES",
                    "CLASSIC": "CLASSIC_FALLBACK", "MANUAL": "OPERATOR_COMMAND"}
-    checks = ("TIMING", "TOPOLOGY", "APPLICABILITY")
     result: list[ControlDecisionRead] = []
     for index, (status, method) in enumerate(plan):
+        decision_id = oid * 100 + index + 1
         created = anchor - timedelta(seconds=25 + index * 95 + oid * 7)
         by_operator = status in ("CONFIRMED", "REJECTED_BY_OPERATOR") or method == "MANUAL"
-        decided_at = None if status == "AWAITING_CONFIRMATION" or not by_operator \
+        decided_at = None if status == _PENDING or not by_operator \
             else created + timedelta(seconds=8 + index)
         phases = []
         for number, phase in enumerate(program.phases, start=1):
             delta = 0 if method == "CLASSIC" else ((index * 3 + oid + number) % 9) - 4
             green = max(phase.min_green_s, min(phase.max_green_s, phase.default_green_s + delta))
-            phases.append(DecisionPhaseRead(number, phase.phase_id, green))
+            phases.append(DecisionPhaseRead(number, phase.phase_id, green, decision_id))
 
         failed = status == "REJECTED_BY_VALIDATION"
         validations = tuple(
@@ -374,8 +759,9 @@ def _build_decisions(oid: int, state: str, anchor: datetime,
                 is_blocking=not (method == "MANUAL" and code != "TOPOLOGY"),
                 details="Длительность зелёного фазы 2 меньше допустимого минимума"
                 if failed and code == "TIMING" else None,
+                control_decision_id=decision_id,
             )
-            for code in checks
+            for code in _VALIDATION_CODES
         )
         reject_reason = None
         if status == "REJECTED_BY_OPERATOR":
@@ -384,7 +770,7 @@ def _build_decisions(oid: int, state: str, anchor: datetime,
             reject_reason = "Не пройдена проверка временных параметров"
 
         result.append(ControlDecisionRead(
-            control_decision_id=oid * 100 + index + 1,
+            control_decision_id=decision_id,
             traffic_object_id=oid,
             observed_at=None if method == "MANUAL" else created - timedelta(seconds=2),
             created_at=created,
@@ -392,7 +778,7 @@ def _build_decisions(oid: int, state: str, anchor: datetime,
             arbitration_rule_code=arbitration[method],
             decision_status_code=status,
             offset_s=(oid * 3) % 20 if method in ("DQL", "ASCT") else None,
-            decided_by=1 if by_operator else None,
+            decided_by=_DEMO_USER_ID if by_operator else None,
             decided_at=decided_at,
             reject_reason=reject_reason,
             phases=tuple(phases),
@@ -466,6 +852,7 @@ def _build_object_detail(object_id: int, seed: int | None) -> TrafficObjectDetai
                     mean_wait_s=round(length * 0.9 + rng.uniform(0, 8), 1),
                     is_congested=length >= _MONITORED_M * 0.7,
                     data_confidence=round(rng.uniform(0.88, 0.98), 2),
+                    density_veh_km=round(queued / (_MONITORED_M / 1000.0), 1),
                 ))
 
         newest = int(ts // _HISTORY_STEP_S)
@@ -494,7 +881,7 @@ def _build_object_detail(object_id: int, seed: int | None) -> TrafficObjectDetai
         approaches=tuple(approaches),
         signal_groups=tuple(groups),
         signal_program=program,
-        safety_limit=SafetyLimitRead(120, 40, 120, 10, 0.7),
+        safety_limit=SafetyLimitRead(120, 40, 120, 10, 0.7, oid),
         current_phase_no=phase.phase_no,
         current_interval=interval,
         interval_elapsed_s=round(elapsed, 1),
@@ -505,6 +892,8 @@ def _build_object_detail(object_id: int, seed: int | None) -> TrafficObjectDetai
         queue_history=history,
         decisions=_build_decisions(oid, state, _ANCHOR, program),
         updated_at=now,
+        intersection_id=oid,
+        traffic_complex_id=1 if oid <= 3 else 2,
     )
 
 _ANCHOR = datetime.now().replace(microsecond=0)

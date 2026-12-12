@@ -22,6 +22,7 @@ from src.server.application.access_scope import (
     update_entity,
 )
 from src.server.application.auth_service import AdminDep, SessionDep
+from src.server.application.control_service import create_initial_state
 from src.shared.models import (
     Approach,
     Intersection,
@@ -549,6 +550,10 @@ async def create_traffic_object(
         "светофорный объект",
         unique="Для этого перекрёстка светофорный объект уже существует",
         object_bound=True,
+    )
+    # Новый объект всегда начинает в классическом режиме.
+    await create_initial_state(
+        session, row.traffic_object_id, changed_by=admin.app_user_id
     )
     return TrafficObjectRead.model_validate(row)
 

@@ -20,6 +20,13 @@ from src.server.application.access_scope import (
     object_id_condition,
     update_entity,
 )
+from src.server.application.audit import (
+    creation_changes,
+    deletion_changes,
+    diff,
+    record_changes,
+    snapshot,
+)
 from src.server.application.auth_service import AdminDep, SessionDep
 from src.shared.models import (
     Approach,
@@ -63,6 +70,27 @@ IdQuery = Annotated[int | None, Query(gt=0, le=2_147_483_647)]
 DEVICE_SOURCE = "SOURCE"
 DEVICE_CONTROLLER = "CONTROLLER"
 
+# Атрибуты
+AUDIT_SAFETY_LIMIT = "safety_limit"
+SAFETY_LIMIT_FIELDS = (
+    "max_wait_s",
+    "min_cycle_s",
+    "max_cycle_s",
+    "max_observation_age_s",
+    "min_data_confidence",
+)
+AUDIT_PHASE = "phase"
+PHASE_FIELDS = (
+    "signal_program_id",
+    "phase_no",
+    "name",
+    "min_green_s",
+    "default_green_s",
+    "max_green_s",
+    "yellow_s",
+    "all_red_s",
+)
+PHASE_GROUPS_FIELD = "signal_group_ids"
 
 # Условия видимости
 def _program_condition(scope: Scope) -> ColumnElement[bool]:
@@ -266,11 +294,18 @@ async def _phase_reads(
         for p in phases
     ]
 
+async def _phase_group_ids(session: AsyncSession, phase_id: int) -> list[int]:
+    rows = await session.scalars(
+        select(PhaseSignalGroup.signal_group_id)
+        .where(PhaseSignalGroup.phase_id == phase_id)
+        .order_by(PhaseSignalGroup.signal_group_id)
+    )
+    return list(rows.all())
+
 @router.get("/signal-programs/{program_id}", response_model=SignalProgramDetail)
 async def get_signal_program_detail(
     program_id: IdPath, session: SessionDep, scope: ScopeDep
 ) -> SignalProgramDetail:
-    """Программа регулирования со всеми фазами и их сигнальными группами."""
     program = await get_visible(
         session,
         SignalProgram,
@@ -393,6 +428,12 @@ async def create_phase(
         for group_id in group_ids
     )
     await flush_or_http(session)
+
+    created = snapshot(row, PHASE_FIELDS)
+    created[PHASE_GROUPS_FIELD] = sorted(group_ids)
+    await record_changes(
+        session, admin, AUDIT_PHASE, row.phase_id, creation_changes(created)
+    )
     return (await _phase_reads(session, [row]))[0]
 
 @router.patch("/phases/{phase_id}", response_model=PhaseRead)
@@ -403,6 +444,8 @@ async def update_phase(
     admin: AdminDep,
 ) -> PhaseRead:
     row = await get_or_404(session, Phase, phase_id, "фаза")
+    old = snapshot(row, PHASE_FIELDS)
+    new_groups: list[int] | None = None
     extra: list[str] = []
     if body.signal_group_ids is not None:
         program = await get_or_404(
@@ -421,6 +464,8 @@ async def update_phase(
             )
         ).all()
         current = {r.signal_group_id for r in current_rows}
+        old[PHASE_GROUPS_FIELD] = sorted(current)
+        new_groups = sorted(target)
         if target != current:
             for link in current_rows:
                 if link.signal_group_id not in target:
@@ -433,6 +478,12 @@ async def update_phase(
     await update_entity(
         session, admin, row, body, "фаза", unique=_PHASE_UNIQUE, extra_changes=extra
     )
+    new = snapshot(row, PHASE_FIELDS)
+    if new_groups is not None:
+        new[PHASE_GROUPS_FIELD] = new_groups
+    await record_changes(
+        session, admin, AUDIT_PHASE, phase_id, diff(old, new)
+    )
     return (await _phase_reads(session, [row]))[0]
 
 @router.delete("/phases/{phase_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -440,12 +491,17 @@ async def delete_phase(
     phase_id: IdPath, session: SessionDep, admin: AdminDep
 ) -> None:
     row = await get_or_404(session, Phase, phase_id, "фаза")
+    removed = snapshot(row, PHASE_FIELDS)
+    removed[PHASE_GROUPS_FIELD] = await _phase_group_ids(session, phase_id)
     await delete_entity(
         session,
         admin,
         row,
         "фаза",
         references="Фазу нельзя удалить: она используется в решениях",
+    )
+    await record_changes(
+        session, admin, AUDIT_PHASE, phase_id, deletion_changes(removed)
     )
 
 # Ограничения безопасности объекта (один набор на объект)
@@ -490,11 +546,14 @@ async def put_safety_limit(
     await get_or_404(session, TrafficObject, object_id, "светофорный объект")
     data = body.model_dump()
     row = await session.get(SafetyLimit, object_id)
+    created = row is None
+    old: dict[str, Any] = {}
     if row is None:
         row = SafetyLimit(traffic_object_id=object_id, **data)
         session.add(row)
         summary = "заданы ограничения безопасности"
     else:
+        old = snapshot(row, SAFETY_LIMIT_FIELDS)
         changed = [k for k, v in data.items() if _differs(getattr(row, k), v)]
         for name in changed:
             setattr(row, name, data[name])
@@ -505,6 +564,15 @@ async def put_safety_limit(
         )
     await flush_or_http(session)
     await session.refresh(row)
+
+    new = snapshot(row, SAFETY_LIMIT_FIELDS)
+    await record_changes(
+        session,
+        admin,
+        AUDIT_SAFETY_LIMIT,
+        object_id,
+        creation_changes(new) if created else diff(old, new),
+    )
     if summary:
         await log_change(
             session,
@@ -524,8 +592,16 @@ async def delete_safety_limit(
     row = await get_or_404(
         session, SafetyLimit, object_id, "ограничения безопасности объекта"
     )
+    removed = snapshot(row, SAFETY_LIMIT_FIELDS)
     await delete_entity(
         session, admin, row, "ограничения безопасности объекта"
+    )
+    await record_changes(
+        session,
+        admin,
+        AUDIT_SAFETY_LIMIT,
+        object_id,
+        deletion_changes(removed),
     )
 
 
