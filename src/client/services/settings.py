@@ -20,9 +20,9 @@ REQUEST_TIMEOUT_MS = 5000
 
 _KEY_HOST = "server/host"
 _KEY_PORT = "server/port"
+_KEY_DEMO = "mode/demo"
 
 _LABEL_RE = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$")
-
 
 def validate_host(value: str) -> str | None:
     host = value.strip()
@@ -40,7 +40,6 @@ def validate_host(value: str) -> str | None:
         return "Адрес может содержать только латинские буквы, цифры, точки и дефисы."
     return None
 
-
 def validate_port(value: str | int) -> str | None:
     text = str(value).strip()
     if not text:
@@ -52,6 +51,12 @@ def validate_port(value: str | int) -> str | None:
         return "Порт должен быть в диапазоне от 1 до 65535."
     return None
 
+def load_demo_mode(self) -> bool:
+    return str(self._store.value(_KEY_DEMO, "false")).lower() == "true"
+
+def save_demo_mode(self, demo:bool) -> None:
+    self._store.setValue(_KEY_DEMO, "true" if demo else "false")
+    self._store.sync()
 
 @dataclass(frozen=True)
 class ConnectionSettings:

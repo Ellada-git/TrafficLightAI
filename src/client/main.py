@@ -4,9 +4,21 @@ import sys
 
 from PySide6.QtWidgets import QApplication
 
+from src.client.services.api_client import ApiClient
+from src.client.services.remote_data import RemoteDataProvider
+from src.client.services.ws_client import WsClient
 from src.client.ui.login_window import LoginWindow, UserSession
 from src.client.ui.main_window import MainWindow
 from src.client.ui.theme import apply_theme
+
+def make_provider(session: UserSession) -> RemoteDataProvider | None:
+    if session.demo:
+        return None
+    api = ApiClient(session.server, session.access_token)
+    ws = WsClient(session.server, session.access_token)
+    provider = RemoteDataProvider(api, ws, user_name=session.full_name)
+    provider.start()
+    return provider
 
 class AppController:
     def __init__(self) -> None:
@@ -23,7 +35,7 @@ class AppController:
         login.show()
 
     def _on_logged_in(self, session: UserSession) -> None:
-        main_window = MainWindow(session)
+        main_window = MainWindow(session, make_provider(session))
         main_window.logout_requested.connect(self._on_logout)
         self._main = main_window
         main_window.show()

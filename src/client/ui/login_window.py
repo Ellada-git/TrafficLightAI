@@ -12,6 +12,7 @@ from PySide6.QtNetwork import (
     QNetworkRequest,
 )
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -57,7 +58,22 @@ class UserSession:
     access_token: str = field(repr=False)
     token_type: str
     server: ConnectionSettings
+    demo: bool = False
 
+DEMO_ROLE_CHOICES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Оператор", ("OPERATOR",)),
+    ("Администратор", ("ADMIN",)),
+    ("Исследователь", ("RESEARCHER",)),
+    ("Все роли", ("OPERATOR", "ADMIN", "RESEARCHER")),
+)
+MODE_SERVER = "server"
+MODE_DEMO = "demo"
+
+def make_demo_session(roles: tuple[str, ...], server: ConnectionSettings) -> UserSession:
+    return UserSession(
+        app_user_id=1, login="demo", full_name="Демо-пользователь", roles=roles,
+        access_token="demo", token_type="bearer", server=server, demo=True,
+    )
 
 def parse_login_response(data: object, server: ConnectionSettings) -> UserSession | None:
     if not isinstance(data, dict):
@@ -90,7 +106,6 @@ def parse_login_response(data: object, server: ConnectionSettings) -> UserSessio
         server=server,
     )
 
-
 def describe_network_error(error: QNetworkReply.NetworkError) -> str:
     net = QNetworkReply.NetworkError
     if error in (net.TimeoutError, net.OperationCanceledError):
@@ -100,7 +115,6 @@ def describe_network_error(error: QNetworkReply.NetworkError) -> str:
     if error == net.HostNotFoundError:
         return "Адрес сервера не найден. Проверьте параметры подключения."
     return "Не удалось подключиться к серверу. Проверьте параметры подключения."
-
 
 class LoginWindow(QWidget):
 
@@ -150,18 +164,32 @@ class LoginWindow(QWidget):
         title.setObjectName("Title")
         subtitle = QLabel("Введите учётные данные для входа.")
         subtitle.setObjectName("Subtitle")
+        self._subtitle = subtitle
         card_layout.addWidget(title)
         card_layout.addWidget(subtitle)
+
+        self._mode_combo = QComboBox()
+        self._mode_combo.addItem("Сервер", MODE_SERVER)
+        self._mode_combo.addItem("Демо-режим (без сервера)", MODE_DEMO)
+        card_layout.addWidget(self._field("Режим работы", self._mode_combo))
+
+        self._role_combo = QComboBox()
+        for label, roles in DEMO_ROLE_CHOICES:
+            self._role_combo.addItem(label, roles)
+        self._role_field = self._field("Роль в демо-режиме", self._role_combo)
+        card_layout.addWidget(self._role_field)
 
         self._login_edit = QLineEdit()
         self._login_edit.setPlaceholderText("Введите логин")
         self._login_edit.setMaxLength(64)
-        card_layout.addLayout(self._field("Логин", self._login_edit))
+        self._login_field = self._field("Логин", self._login_edit)
+        card_layout.addWidget(self._login_field)
 
         self._password_edit = QLineEdit()
         self._password_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self._password_edit.setPlaceholderText("Введите пароль")
-        card_layout.addLayout(self._field("Пароль", self._password_edit))
+        self._password_field = self._field("Пароль", self._password_edit)
+        card_layout.addWidget(self._password_field)
 
         self._error_label = QLabel()
         self._error_label.setObjectName("ErrorLabel")
@@ -202,6 +230,9 @@ class LoginWindow(QWidget):
         root.addStretch(2)
 
         self._refresh_server_label()
+        self._mode_combo.setCurrentIndex(1 if self._store.load_demo_mode() else 0)
+        self._apply_mode()
+        self._mode_combo.currentIndexChanged.connect(self._on_mode_changed)
 
         self._login_edit.textChanged.connect(self._on_edited)
         self._password_edit.textChanged.connect(self._on_edited)
@@ -210,17 +241,38 @@ class LoginWindow(QWidget):
         self._login_button.clicked.connect(self._submit)
         self._settings_button.clicked.connect(self._open_connection_dialog)
 
+        self.setTabOrder(self._mode_combo, self._login_edit)
         self.setTabOrder(self._login_edit, self._password_edit)
         self.setTabOrder(self._password_edit, self._login_button)
         self.setTabOrder(self._login_button, self._settings_button)
 
     @staticmethod
-    def _field(caption: str, editor: QLineEdit) -> QVBoxLayout:
-        box = QVBoxLayout()
+    def _field(caption: str, editor: QWidget) -> QWidget:
+        holder = QWidget()
+        box = QVBoxLayout(holder)
+        box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(SPACING_XS)
         box.addWidget(QLabel(caption))
         box.addWidget(editor)
-        return box
+        return holder
+
+    @property
+    def is_demo(self) -> bool:
+        return self._mode_combo.currentData() == MODE_DEMO
+
+    def _on_mode_changed(self) -> None:
+        self._apply_mode()
+        self._store.save_demo_mode(self.is_demo)
+
+    def _apply_mode(self) -> None:
+        demo = self.is_demo
+        for widget in (self._login_field, self._password_field, self._server_label, self._settings_button):
+            widget.setVisible(not demo)
+        self._role_field.setVisible(demo)
+        self._error_label.hide()
+        self._login_button.setText("Войти в демо-режиме" if demo else "Войти")
+        subtitle = "Данные демонстрационные, сервер не используется." if demo else "Введите учётные данные для входа."
+        self._subtitle.setText(subtitle)
 
     def _refresh_server_label(self) -> None:
         self._server_label.setText(f"Сервер: {self._settings.base_url}")
@@ -240,6 +292,7 @@ class LoginWindow(QWidget):
         self._password_edit.setEnabled(not busy)
         self._settings_button.setEnabled(not busy)
         self._login_button.setEnabled(not busy)
+        self._mode_combo.setEnabled(not busy)
         self._login_button.setText("Вход…" if busy else "Войти")
 
     def _open_connection_dialog(self) -> None:
@@ -251,6 +304,9 @@ class LoginWindow(QWidget):
 
     def _submit(self) -> None:
         if self._reply is not None:
+            return
+        if self.is_demo:
+            self.logged_in.emit(make_demo_session(tuple(self._role_combo.currentData()), self._settings))
             return
         login = self._login_edit.text().strip()
         password = self._password_edit.text()

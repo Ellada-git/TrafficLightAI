@@ -513,4 +513,7 @@ class MainWindow(QMainWindow):
             stop = getattr(self.stack.widget(index), "stop", None)
             if callable(stop):
                 stop()
+        provider_stop() = getattr(self._provider, "stop", None)
+        if callable(provider_stop):
+            provider_stop()()
         super().closeEvent(event)
