@@ -34,6 +34,13 @@ from src.server.application.notify import (
     notify,
     notify_control,
 )
+from src.server.operational.validation import (
+    BasePhase,
+    CommandPhase,
+    SafetyLimits,
+    ValidationContext,
+    validate,
+)
 from src.shared.models import (
     ArbitrationRule,
     ControlDecision,
@@ -49,8 +56,10 @@ from src.shared.models import (
     ModeAdmission,
     ObjectState,
     Phase,
+    RoadController,
     RunKind,
     RunStatus,
+    SafetyLimit,
     SignalProgram,
     StateChange,
     StateChangeReason,
@@ -64,6 +73,7 @@ from src.shared.schemas import (
     ControlMethodCode,
     ControlStateCode,
     DecisionConfirmRequest,
+    DecisionPhaseInput,
     DecisionPhaseRead,
     DecisionRejectRequest,
     DecisionStatusCode,
@@ -80,6 +90,7 @@ from src.shared.schemas import (
     SetModeRequest,
     StateChangeRead,
     UserInfo,
+    ValidationReport,
 )
 
 # Вспомогательные функции
@@ -219,6 +230,19 @@ async def load_state_locked(
             session, traffic_object_id, changed_by=None
         )
     return row, await _state_code(session, row.control_state_id)
+
+async def _peek_state_code(
+    session: AsyncSession, traffic_object_id: int
+) -> ControlStateCode:
+    code = await session.scalar(
+        select(ControlState.code)
+        .join(
+            ObjectState,
+            ObjectState.control_state_id == ControlState.control_state_id,
+        )
+        .where(ObjectState.traffic_object_id == traffic_object_id)
+    )
+    return ControlStateCode(code) if code is not None else ControlStateCode.CLASSIC
 
 async def _cancel_obsolete_decisions(
     session: AsyncSession, object_id: int, target: ControlStateCode
@@ -703,7 +727,6 @@ async def get_decision(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Не найдено: решение")
     return reads[0]
 
-
 async def _lock_pending_decision(
     session: AsyncSession, scope: Scope, decision_id: int
 ) -> ControlDecision:
@@ -776,30 +799,100 @@ async def reject_decision(
     return await get_decision(session, scope, decision_id)
 
 # Ручная команда
-async def _check_manual_phases(
-    session: AsyncSession, object_id: int, phase_ids: Sequence[int]
-) -> None:
-    rows = await session.execute(
-        select(Phase.phase_id, SignalProgram.traffic_object_id)
+async def _build_validation_context(
+    session: AsyncSession,
+    obj: TrafficObject,
+    phases: Sequence[DecisionPhaseInput],
+    *,
+    control_state: ControlStateCode,
+) -> ValidationContext:
+    rows = await session.scalars(
+        select(Phase)
         .join(
             SignalProgram,
             SignalProgram.signal_program_id == Phase.signal_program_id,
         )
-        .where(Phase.phase_id.in_(list(phase_ids)))
+        .where(SignalProgram.traffic_object_id == obj.traffic_object_id)
     )
-    found = {phase_id: owner for phase_id, owner in rows.all()}
-    missing = [i for i in phase_ids if i not in found]
-    if missing:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "Фазы не найдены: " + ", ".join(str(i) for i in missing),
+    base: dict[int, BasePhase] = {}
+    members: dict[int, set[int]] = {}
+    for phase in rows.all():
+        base[phase.phase_id] = BasePhase(
+            phase_id=phase.phase_id,
+            signal_program_id=phase.signal_program_id,
+            min_green_s=phase.min_green_s,
+            max_green_s=phase.max_green_s,
+            yellow_s=phase.yellow_s,
+            all_red_s=phase.all_red_s,
         )
-    foreign = [i for i in phase_ids if found[i] != object_id]
-    if foreign:
+        members.setdefault(phase.signal_program_id, set()).add(phase.phase_id)
+
+    limit_row = await session.get(SafetyLimit, obj.traffic_object_id)
+    limits = (
+        None
+        if limit_row is None
+        else SafetyLimits(
+            max_wait_s=limit_row.max_wait_s,
+            min_cycle_s=limit_row.min_cycle_s,
+            max_cycle_s=limit_row.max_cycle_s,
+            max_observation_age_s=limit_row.max_observation_age_s,
+            min_data_confidence=float(limit_row.min_data_confidence),
+        )
+    )
+    controller_id = await session.scalar(
+        select(RoadController.road_controller_id).where(
+            RoadController.traffic_object_id == obj.traffic_object_id
+        )
+    )
+    return ValidationContext(
+        phases=tuple(
+            CommandPhase(
+                sequence_no=item.sequence_no,
+                phase_id=item.phase_id,
+                green_s=item.green_s,
+            )
+            for item in phases
+        ),
+        base_phases=base,
+        program_phases={key: frozenset(value) for key, value in members.items()},
+        limits=limits,
+        is_controllable=obj.is_controllable,
+        has_road_controller=controller_id is not None,
+        is_manual_command=True,
+        control_state=control_state,
+    )
+
+
+async def validate_manual_command(
+    session: AsyncSession, scope: Scope, body: ManualCommandRequest
+) -> ValidationReport:
+    obj = await _visible_object(session, scope, body.traffic_object_id)
+    current = await _peek_state_code(session, obj.traffic_object_id)
+    context = await _build_validation_context(
+        session, obj, body.phases, control_state=current
+    )
+    return validate(context)
+
+
+def _enforce_report(report: ValidationReport, *, confirm_warnings: bool) -> None:
+    if not report.is_admissible:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "Фазы относятся к другому объекту: "
-            + ", ".join(str(i) for i in foreign),
+            {
+                "message": "Команда не прошла проверку допустимости",
+                "report": report.model_dump(mode="json"),
+            },
+        )
+    if report.has_warnings and not confirm_warnings:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            {
+                "message": (
+                    "Команда содержит предупреждения: подтвердите передачу "
+                    "(confirm_warnings=true)"
+                ),
+                "report": report.model_dump(mode="json"),
+            },
         )
 
 async def submit_manual_command(
@@ -814,9 +907,12 @@ async def submit_manual_command(
         ensure_manual_command_allowed(current)
     except TransitionDenied as exc:
         raise _denied(exc) from exc
-    await _check_manual_phases(
-        session, obj.traffic_object_id, [p.phase_id for p in body.phases]
+
+    context = await _build_validation_context(
+        session, obj, body.phases, control_state=current
     )
+    report = validate(context)
+    _enforce_report(report, confirm_warnings=body.confirm_warnings)
 
     decision = ControlDecision(
         traffic_object_id=obj.traffic_object_id,
@@ -842,18 +938,34 @@ async def submit_manual_command(
     )
     session.add(decision)
     await flush_or_http(session)
+    decision_id = decision.control_decision_id
+
     session.add_all(
         DecisionPhase(
-            control_decision_id=decision.control_decision_id,
+            control_decision_id=decision_id,
             sequence_no=item.sequence_no,
             phase_id=item.phase_id,
             green_s=item.green_s,
         )
         for item in sorted(body.phases, key=lambda p: p.sequence_no)
     )
+    for check in report.items:
+        session.add(
+            DecisionValidation(
+                control_decision_id=decision_id,
+                validation_check_id=await _ref_id(
+                    session,
+                    ValidationCheck.validation_check_id,
+                    ValidationCheck.code,
+                    check.validation_check.value,
+                ),
+                passed=check.passed,
+                is_blocking=check.is_blocking,
+                details=check.details,
+            )
+        )
     await flush_or_http(session)
 
-    decision_id = decision.control_decision_id
     await notify(session, NotifyKind.DECISION, decision_id)
     await notify_control(session, ControlRequestKind.MANUAL_COMMAND, decision_id)
     return await get_decision(session, scope, decision_id)

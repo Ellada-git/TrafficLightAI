@@ -26,7 +26,6 @@ class ObjectStateRead(ContractModel):
     changed_by: int | None
     control_state_code: str | None = None
 
-
 class SetModeRequest(RequestModel):
 
     traffic_object_id: EntityId
@@ -103,6 +102,7 @@ class ManualCommandRequest(RequestModel):
     phases: list[DecisionPhaseInput] = Field(min_length=1)
     offset_s: int | None = Field(default=None, ge=0)
     note: Note300 | None = None
+    confirm_warnings: bool = False
 
     @model_validator(mode="after")
     def _phases_unique(self) -> Self:
@@ -122,7 +122,6 @@ class DecisionProposal(ContractModel):
     def _phases_unique(self) -> Self:
         _check_phases(self.phases)
         return self
-
 
 class DecisionPhaseRead(ContractModel):
     control_decision_id: int
@@ -175,10 +174,17 @@ class ValidationReport(ContractModel):
     control_decision_id: int | None = None
     items: list[ValidationItem] = Field(default_factory=list)
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def is_admissible(self) -> bool:
         return all(item.passed or not item.is_blocking for item in self.items)
+
+    @computed_field
+    @property
+    def has_warnings(self) -> bool:
+        return any(
+            not item.passed and not item.is_blocking for item in self.items
+        )
 
 # Команда дорожному контроллеру
 class ControllerCommandRead(ContractModel):

@@ -25,12 +25,23 @@ from PySide6.QtWidgets import (
 )
 
 from src.client.services.demo_data import DataProvider, MockDataProvider
+from src.client.services.research_data import ResearchMockProvider
 from src.client.services.settings import HEALTH_PATH, ConnectionSettings
 from src.client.ui.dialogs.decision_dialog import DecisionDialog, select_decision
 from src.client.ui.dialogs.manual_control_dialog import ManualControlDialog
 from src.client.ui.login_window import ROLE_LABELS, SYSTEM_NAME, UserSession
+from src.client.ui.screens.admissions_screen import AdmissionsScreen
+from src.client.ui.screens.audit_screen import AuditScreen
+from src.client.ui.screens.comparison_screen import ComparisonScreen
+from src.client.ui.screens.events_screen import EventsScreen
+from src.client.ui.screens.network_screen import NetworkScreen
 from src.client.ui.screens.object_screen import ObjectScreen
 from src.client.ui.screens.overview_screen import OverviewScreen
+from src.client.ui.screens.reports_screen import ReportsScreen
+from src.client.ui.screens.runs_screen import RunsScreen
+from src.client.ui.screens.safety_screen import SafetyScreen
+from src.client.ui.screens.scenarios_screen import ScenariosScreen
+from src.client.ui.screens.users_screen import UsersScreen
 from src.client.ui.theme import (
     COLOR_BORDER,
     COLOR_SURFACE,
@@ -176,11 +187,13 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__(parent)
         self._session = session
-        self._provider = provider or MockDataProvider()
+        self._provider = provider or ResearchMockProvider()
         self._section_rows: dict[str, int] = {}
         self._overview: OverviewScreen | None = None
         self._object_screen: ObjectScreen | None = None
+        self._events: EventsScreen | None = None
         self._overview_row: int | None = None
+        self._reports: ReportsScreen | None = None
 
         self.setWindowTitle(SYSTEM_NAME)
         self.setMinimumSize(1280, 720)
@@ -302,12 +315,49 @@ class MainWindow(QMainWindow):
                 self._overview_row = row
                 # Первое обновление экран выполнил до подключения сигналов.
                 screen.refresh()
+            elif key == "notifications":
+                events = EventsScreen(self._provider)
+                self._events = events
+                events.data_updated.connect(self._set_updated_at)
+                events.object_open_requested.connect(self.open_object)
+                events.events_acknowledged.connect(self._refresh_screens)
+                events.status_message.connect(lambda text: self.statusBar().showMessage(text, 5000))
+                screen = events
+            elif key == "reports":
+                reports = ReportsScreen(self._provider)
+                self._reports = reports
+                reports.status_message.connect(lambda text: self.statusBar().showMessage(text, 5000))
+                screen = reports
+            elif key == "users":
+                screen = UsersScreen(self._provider)
+                screen.status_message.connect(self._show_status)
+            elif key == "network_config":
+                screen = NetworkScreen(self._provider)
+                screen.status_message.connect(self._show_status)
+                screen.configuration_changed.connect(self._refresh_screens)
+            elif key == "safety":
+                screen = SafetyScreen(self._provider)
+                screen.status_message.connect(self._show_status)
+                screen.limits_changed.connect(self._refresh_screens)
+            elif key == "admission":
+                screen = AdmissionsScreen(self._provider)
+                screen.status_message.connect(self._show_status)
+                screen.state_changed.connect(self._refresh_screens)
+            elif key == "audit":
+                screen = AuditScreen(self._provider)
+            elif key == "scenarios":
+                screen = ScenariosScreen(self._provider)
+                screen.status_message.connect(self._show_status)
+            elif key == "runs":
+                screen = RunsScreen(self._provider)
+                screen.status_message.connect(self._show_status)
+            elif key == "comparison":
+                screen = ComparisonScreen(self._provider)
             else:
                 screen = PlaceholderScreen(title)
             self._stack.addWidget(screen)
 
         if self._overview is not None:
-            # Экран S04 лежит в стеке после разделов меню и в навигации не показывается.
             self._object_screen = ObjectScreen(self._provider)
             self._object_screen.back_requested.connect(self.close_object)
             self._object_screen.data_updated.connect(self._set_updated_at)
@@ -316,7 +366,7 @@ class MainWindow(QMainWindow):
             self._stack.addWidget(self._object_screen)
 
         self._nav.currentRowChanged.connect(self._stack.setCurrentIndex)
-        # Повторный клик по текущему пункту возвращает из S04 к самому разделу.
+        # Повторный клик по текущему пункту возвращает к самому разделу.
         self._nav.itemClicked.connect(lambda item: self._stack.setCurrentIndex(self._nav.row(item)))
         self._nav.setCurrentRow(0)
 
@@ -416,6 +466,11 @@ class MainWindow(QMainWindow):
             self._object_screen.refresh()
         if self._overview is not None:
             self._overview.refresh()
+        if self._events is not None:
+            self._events.refresh(force=True)
+
+    def _show_status(self, text: str) -> None:
+        self.statusBar().showMessage(text, 5000)
 
     def _show_message(self, title: str, text: str, icon: QMessageBox.Icon) -> None:
         box = QMessageBox(icon, title, text, QMessageBox.StandardButton.NoButton, self)
@@ -452,4 +507,10 @@ class MainWindow(QMainWindow):
             self._overview.stop()
         if self._object_screen is not None:
             self._object_screen.stop()
+        if self._events is not None:
+            self._events.stop()
+        for index in range(self._stack.count()):
+            stop = getattr(self.stack.widget(index), "stop", None)
+            if callable(stop):
+                stop()
         super().closeEvent(event)

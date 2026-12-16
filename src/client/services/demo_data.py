@@ -4,9 +4,8 @@ import math
 import random
 import time
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Protocol
-
 
 @dataclass(frozen=True)
 class ObjectRow:
@@ -31,7 +30,6 @@ class NetworkLink:
     from_id: int
     to_id: int
     load_pct: int
-
 
 @dataclass(frozen=True)
 class NetworkSnapshot:
@@ -91,9 +89,13 @@ _WAIT_POINTS = 12
 _WAIT_STEP_MIN = 30
 
 _DEMO_USER_ID = 1
+_DEMO_USER_NAME = "Иванов И. И."
+_ADMIN_NAME = "Смирнов П. А."
+_USER_IDS = {_DEMO_USER_NAME: _DEMO_USER_ID, _ADMIN_NAME: 2}
 _PENDING = "AWAITING_CONFIRMATION"
 _PROPOSAL_DELAY_S = 30
 _EXTRA_ID_BASE = 10_000
+_LIVE_ID_BASE = 1_000
 _VALIDATION_CODES = ("TIMING", "TOPOLOGY", "APPLICABILITY")
 
 def _clamp(value: float, low: int, high: int) -> int:
@@ -157,6 +159,259 @@ class ManualCommandRequest:
             payload["note"] = self.note
         return payload
 
+# Журнал событий, решений и смен состояния
+@dataclass(frozen=True)
+class ObjectOption:
+    object_id: int
+    name: str
+    short_name: str
+
+@dataclass(frozen=True)
+class EventFilter:
+    date_from: datetime | None = None
+    date_to: datetime | None = None
+    traffic_object_id: int | None = None
+    severity: str | None = None  # INFO | WARNING | CRITICAL
+    only_unacknowledged: bool = False
+    limit: int = 200
+
+@dataclass(frozen=True)
+class EventRow:
+    event_log_id: int
+    occurred_at: datetime
+    event_type_code: str
+    event_type_name: str
+    severity: str  # INFO | WARNING | CRITICAL
+    traffic_object_id: int | None
+    object_name: str | None
+    details: str | None
+    acknowledged_by: int | None
+    acknowledged_by_name: str | None
+    acknowledged_at: datetime | None
+
+    @property
+    def is_acknowledged(self) -> bool:
+        return self.acknowledged_at is not None
+
+@dataclass(frozen=True)
+class DecisionLogRow:
+    control_decision_id: int
+    created_at: datetime
+    traffic_object_id: int
+    object_name: str
+    control_method_code: str
+    decision_status_code: str
+    phases_text: str
+    decided_by_name: str
+    command_status_code: str | None
+    note: str
+
+@dataclass(frozen=True)
+class StateChangeRow:
+    state_change_id: int
+    changed_at: datetime
+    traffic_object_id: int
+    object_name: str
+    from_state_code: str
+    to_state_code: str
+    reason_code: str
+    user_name: str
+    note: str | None
+
+class EventsProvider(Protocol):
+    def object_options(self) -> tuple[ObjectOption, ...]: ...
+    def list_events(self, event_filter: EventFilter) -> tuple[EventRow, ...]: ...
+    def acknowledge_events(self, event_ids: tuple[int, ...]) -> ActionResult: ...
+    def list_decision_log(self, event_filter: EventFilter) -> tuple[DecisionLogRow, ...]: ...
+    def list_state_changes(self, event_filter: EventFilter) -> tuple[StateChangeRow, ...]: ...
+
+# Пользователи и роли
+ROLE_CODES = ("OPERATOR", "ADMIN", "RESEARCHER")
+
+@dataclass(frozen=True)
+class UserRow:
+    app_user_id: int
+    login: str
+    full_name: str
+    roles: tuple[str, ...]
+    is_blocked: bool
+    last_login_at: datetime | None
+    object_ids: tuple[int, ...]
+
+@dataclass(frozen=True)
+class UserCreateRequest:
+    login: str
+    password: str
+    full_name: str
+    roles: tuple[str, ...]
+    object_ids: tuple[int, ...] = ()
+
+@dataclass(frozen=True)
+class UserUpdateRequest:
+    full_name: str | None = None
+    is_blocked: bool | None = None
+    roles: tuple[str, ...] | None = None
+    password: str | None = None
+    object_ids: tuple[int, ...] | None = None
+
+class UsersProvider(Protocol):
+    def object_options(self) -> tuple[ObjectOption, ...]: ...
+    def list_users(self) -> tuple[UserRow, ...]: ...
+    def create_user(self, request: UserCreateRequest) -> ActionResult: ...
+    def update_user(self, app_user_id: int, request: UserUpdateRequest) -> ActionResult: ...
+
+# Режимы и допуск
+@dataclass(frozen=True)
+class AdmissionRow:
+    object_id: int
+    name: str
+    short_name: str
+    control_state: str
+    is_covered: bool
+    run_id: int | None
+    run_finished_at: datetime | None
+    admitted_at: datetime | None
+    admitted_by_name: str | None
+    revoked_at: datetime | None
+
+    @property
+    def is_active(self) -> bool:
+        return self.admitted_at is not None and self.revoked_at is None
+
+    @property
+    def is_ready(self) -> bool:
+        return self.is_covered and self.run_id is not None
+
+class AdmissionsProvider(Protocol):
+    def list_admissions(self) -> tuple[AdmissionRow, ...]: ...
+    def list_state_changes(self, event_filter: EventFilter) -> tuple[StateChangeRow, ...]: ...
+    def admit_object(self, object_id: int) -> ActionResult: ...
+    def revoke_admission(self, object_id: int) -> ActionResult: ...
+    def set_decision_support(self, object_id: int) -> ActionResult: ...
+
+# Конфигурация сети
+DEVICE_KINDS = {
+    "SUMO": "Эмулятор SUMO",
+    "CAMERA": "Камера",
+    "RADAR": "Радар",
+    "FIELD": "Полевой контроллер",
+}
+
+@dataclass(frozen=True)
+class SourceRow:
+    name: str
+    kind_code: str
+    is_active: bool
+
+@dataclass(frozen=True)
+class NetworkObjectRow:
+    object_id: int
+    name: str
+    short_name: str
+    complex_name: str | None
+    is_controllable: bool
+    controller_kind_code: str
+    controller_endpoint: str
+    command_ttl_s: int
+    sources: tuple[SourceRow, ...]
+
+@dataclass(frozen=True)
+class NetworkObjectUpdate:
+    name: str
+    complex_name: str | None
+    is_controllable: bool
+    controller_endpoint: str
+    command_ttl_s: int
+    active_sources: tuple[str, ...]
+
+class NetworkConfigProvider(Protocol):
+    def list_network_objects(self) -> tuple[NetworkObjectRow, ...]: ...
+    def complex_names(self) -> tuple[str, ...]: ...
+    def object_detail(self, object_id: int) -> TrafficObjectDetail | None: ...
+    def update_network_object(self, object_id: int, update: NetworkObjectUpdate) -> ActionResult: ...
+
+# Параметры и ограничения
+@dataclass(frozen=True)
+class SafetyRow:
+    object_id: int
+    name: str
+    short_name: str
+    max_wait_s: int
+    min_cycle_s: int
+    max_cycle_s: int
+    max_observation_age_s: int
+    min_data_confidence: float
+    program_cycle_s: int
+
+@dataclass(frozen=True)
+class SafetyUpdate:
+    max_wait_s: int
+    min_cycle_s: int
+    max_cycle_s: int
+    max_observation_age_s: int
+    min_data_confidence: float
+
+@dataclass(frozen=True)
+class ParameterChangeRow:
+    change_id: int
+    changed_at: datetime
+    traffic_object_id: int
+    object_name: str
+    parameter_name: str
+    old_value: str
+    new_value: str
+    user_name: str
+
+class SafetyProvider(Protocol):
+    def list_safety_limits(self) -> tuple[SafetyRow, ...]: ...
+    def update_safety_limit(self, object_id: int, update: SafetyUpdate) -> ActionResult: ...
+    def list_parameter_changes(self) -> tuple[ParameterChangeRow, ...]: ...
+
+# Отчёты
+REPORT_QUEUES = "QUEUES"
+REPORT_DECISIONS = "DECISIONS"
+REPORT_MODES = "MODES"
+REPORT_METRICS = (REPORT_QUEUES, REPORT_DECISIONS, REPORT_MODES)
+
+@dataclass(frozen=True)
+class ReportParams:
+    date_from: date
+    date_to: date
+    object_ids: tuple[int, ...]
+    metrics: tuple[str, ...] = REPORT_METRICS
+
+@dataclass(frozen=True)
+class ReportKpi:
+    avg_wait_s: float | None
+    max_queue_m: float | None
+    accepted: int | None
+    rejected: int | None
+    critical_events: int
+
+@dataclass(frozen=True)
+class ReportRow:
+    object_id: int
+    name: str
+    short_name: str
+    avg_wait_s: float | None
+    max_queue_m: float | None
+    accepted: int | None
+    rejected: int | None
+    auto_share_pct: float | None
+
+@dataclass(frozen=True)
+class ReportResult:
+    generated_at: datetime
+    params: ReportParams
+    kpi: ReportKpi
+    hour_labels: tuple[str, ...]
+    wait_series: tuple[WaitSeries, ...]
+    rows: tuple[ReportRow, ...]
+
+class ReportsProvider(Protocol):
+    def object_options(self) -> tuple[ObjectOption, ...]: ...
+    def build_report(self, params: ReportParams) -> ReportResult: ...
+
 class MockDataProvider:
     def __init__(self, seed: int | None = None) -> None:
         self._seed = seed
@@ -166,8 +421,38 @@ class MockDataProvider:
         self._extra_owner: dict[int, int] = {}
         self._overview_text: dict[int, str] = {}
         self._next_proposal: dict[int, datetime] = {}
-        self._events: list[NotificationRow] = []
         self._serial = 0
+        self._t0 = _now()
+        self._ack: dict[int, tuple[str, datetime]] = {}
+        self._live_events: list[EventRow] = []
+        self._live_changes: list[StateChangeRow] = []
+        self._event_serial = 0
+        self._change_serial = 0
+        self._users: dict[int, UserRow] = {
+            uid: replace(row, last_login_at=None if minutes is None else self._t0 - timedelta(minutes=minutes))
+            for uid, (row, minutes) in _USER_SEED.items()
+        }
+        self._uncovered: set[int] = set(_UNCOVERED)
+        self._net_cfg: dict[int, NetworkObjectRow] = {
+            oid: NetworkObjectRow(
+                oid, name, short, _COMPLEX_BY_OBJECT[oid], oid not in _UNCOVERED,
+                kind, endpoint, ttl, tuple(SourceRow(*src) for src in sources),
+            )
+            for (oid, name, short, *_r) in _OBJECTS
+            for (kind, endpoint, ttl, sources) in [_NETWORK_SEED[oid]]
+        }
+        self._safety: dict[int, SafetyUpdate] = {}
+        self._param_changes: list[ParameterChangeRow] = [
+            ParameterChangeRow(
+                index, self._t0 - timedelta(minutes=minutes), oid, _OBJECT_BY_ID[oid][2],
+                param, old, new, _ADMIN_NAME,
+            )
+            for index, (minutes, oid, param, old, new) in enumerate(_PARAM_SEED, start=1)
+        ]
+        self._admissions: dict[int, tuple[int, datetime, str, datetime | None]] = {
+            oid: (run, self._t0 - timedelta(minutes=minutes), _ADMIN_NAME, None)
+            for oid, (run, minutes) in _ADMISSION_SEED.items()
+        }
 
     # Обзор сети
     def snapshot(self) -> OverviewSnapshot:
@@ -200,11 +485,21 @@ class MockDataProvider:
                 severity=severity,
                 event=event,
                 object_name=short_names[object_id],
-                is_read=not unread,
+                is_read=(not unread) or (index + 1) in self._ack,
             )
-            for minutes, severity, event, object_id, unread in _NOTIFICATIONS
+            for index, (minutes, severity, event, object_id, unread) in enumerate(_NOTIFICATIONS)
         )
-        notifications = (*self._events, *base_notifications)[:8]
+        live_notifications = tuple(
+            NotificationRow(
+                occurred_at=row.occurred_at,
+                severity=row.severity.lower(),
+                event=row.event_type_name,
+                object_name=row.object_name or "—",
+                is_read=row.is_acknowledged,
+            )
+            for row in self._live_view()[:5]
+        )
+        notifications = (*live_notifications, *base_notifications)[:8]
 
         moments = [
             now - timedelta(minutes=_WAIT_STEP_MIN * (_WAIT_POINTS - 1 - i))
@@ -291,6 +586,7 @@ class MockDataProvider:
                 "Объект вне зоны покрытия системы: ручное управление недоступно.",
             )
         now = _now()
+        previous = detail.control_state_code
         self._state_override[object_id] = ("MANUAL", now)
         for decision in detail.decisions:
             if decision.decision_status_code == _PENDING:
@@ -298,6 +594,7 @@ class MockDataProvider:
         self._overview_text[object_id] = "Ручное управление"
         self._next_proposal.pop(object_id, None)
         self._push_event(object_id, "info", "Перехват управления оператором")
+        self._push_change(object_id, previous, "MANUAL", "OPERATOR_TAKEOVER", note)
         return ActionResult(True, "Управление перехвачено. Автоматика для объекта остановлена.")
 
     def release_manual(self, object_id: int, note: str | None = None) -> ActionResult:
@@ -311,6 +608,7 @@ class MockDataProvider:
         self._overview_text[object_id] = "—"
         self._next_proposal[object_id] = now + timedelta(seconds=_PROPOSAL_DELAY_S)
         self._push_event(object_id, "info", "Возврат в режим поддержки принятия решений")
+        self._push_change(object_id, "MANUAL", "DECISION_SUPPORT", "OPERATOR_RETURN", note)
         return ActionResult(True, "Объект возвращён в режим поддержки принятия решений.")
 
     def preview_manual(self, request: ManualCommandRequest) -> ValidationReport:
@@ -365,6 +663,156 @@ class MockDataProvider:
             return ActionResult(True, "Команда передана контроллеру (с предупреждениями).")
         return ActionResult(True, "Команда передана контроллеру.")
 
+    # Журнал событий
+    def object_options(self) -> tuple[ObjectOption, ...]:
+        return tuple(ObjectOption(spec[0], spec[1], spec[2]) for spec in _OBJECTS)
+
+    def list_events(self, event_filter: EventFilter) -> tuple[EventRow, ...]:
+        rows = [row for row in self._all_events() if _event_matches(row, event_filter)]
+        rows.sort(key=lambda r: (r.occurred_at, r.event_log_id), reverse=True)
+        return tuple(rows[: event_filter.limit])
+
+    def acknowledge_events(self, event_ids: tuple[int, ...]) -> ActionResult:
+        known = {row.event_log_id: row for row in self._all_events()}
+        requested = list(dict.fromkeys(event_ids))
+        if not requested:
+            return ActionResult(False, "Не выбрано ни одного события.")
+        pending = [i for i in requested if i in known and not known[i].is_acknowledged]
+        if not pending:
+            if any(i not in known for i in requested):
+                return ActionResult(False, "Выбранные события не найдены.")
+            return ActionResult(False, "Выбранные события уже приняты.")
+        moment = _now()
+        for event_id in pending:
+            self._ack[event_id] = (_DEMO_USER_NAME, moment)
+        return ActionResult(True, f"Принято событий: {len(pending)}.")
+
+    def list_decision_log(self, event_filter: EventFilter) -> tuple[DecisionLogRow, ...]:
+        rows: list[DecisionLogRow] = []
+        for option in self.object_options():
+            if event_filter.traffic_object_id not in (None, option.object_id):
+                continue
+            detail = self.object_detail(option.object_id)
+            if detail is None:
+                continue
+            numbers = {p.phase_id: p.phase_no for p in detail.signal_program.phases}
+            for decision in detail.decisions:
+                if not _in_period(decision.created_at, event_filter):
+                    continue
+                greens = " · ".join(
+                    f"Ф{numbers.get(p.phase_id, p.sequence_no)} {p.green_s}"
+                    for p in sorted(decision.phases, key=lambda p: p.sequence_no)
+                )
+                rows.append(DecisionLogRow(
+                    control_decision_id=decision.control_decision_id,
+                    created_at=decision.created_at,
+                    traffic_object_id=option.object_id,
+                    object_name=option.short_name,
+                    control_method_code=decision.control_method_code,
+                    decision_status_code=decision.decision_status_code,
+                    phases_text=greens or "—",
+                    decided_by_name=_DEMO_USER_NAME if decision.decided_by is not None else "Система",
+                    command_status_code="EXECUTED" if decision.decision_status_code == "SENT" else None,
+                    note=_decision_log_note(decision),
+                ))
+        rows.sort(key=lambda r: (r.created_at, r.control_decision_id), reverse=True)
+        return tuple(rows[: event_filter.limit])
+
+    def list_state_changes(self, event_filter: EventFilter) -> tuple[StateChangeRow, ...]:
+        t0 = self._t0
+        rows = [
+            StateChangeRow(
+                state_change_id=index,
+                changed_at=t0 - timedelta(minutes=minutes),
+                traffic_object_id=object_id,
+                object_name=_OBJECT_BY_ID[object_id][2],
+                from_state_code=from_code,
+                to_state_code=to_code,
+                reason_code=reason,
+                user_name=user or "Система",
+                note=note,
+            )
+            for index, (minutes, object_id, from_code, to_code, reason, user, note)
+            in enumerate(_CHANGE_SEED, start=1)
+        ]
+        rows.extend(self._live_changes)
+        rows = [
+            row for row in rows
+            if _in_period(row.changed_at, event_filter)
+            and event_filter.traffic_object_id in (None, row.traffic_object_id)
+        ]
+        rows.sort(key=lambda r: (r.changed_at, r.state_change_id), reverse=True)
+        return tuple(rows[: event_filter.limit])
+
+    # Отчёты
+    def build_report(self, params: ReportParams) -> ReportResult:
+        days = max((params.date_to - params.date_from).days + 1, 1)
+        metrics = set(params.metrics)
+        selected = [o for o in self.object_options() if o.object_id in params.object_ids]
+        selected_ids = {o.object_id for o in selected}
+
+        rows: list[ReportRow] = []
+        series: list[WaitSeries] = []
+        for option in selected:
+            oid = option.object_id
+            rng = random.Random(f"{oid}:{params.date_from.isoformat()}:{params.date_to.isoformat()}")
+
+            waits = _report_waits(oid, days, rng)
+            avg_wait = round(sum(waits) / len(waits), 1) if REPORT_QUEUES in metrics else None
+            max_queue = (
+                float(round(_REPORT_QUEUE[oid] * (1 + 0.04 * min(days - 1, 5))))
+                if REPORT_QUEUES in metrics else None
+            )
+            if REPORT_QUEUES in metrics:
+                series.append(WaitSeries(option.short_name, tuple(waits)))
+
+            accepted = rejected = None
+            if REPORT_DECISIONS in metrics:
+                factor = 1.0 if days == 1 else rng.uniform(0.9, 1.1)
+                accepted = round(_REPORT_ACCEPTED[oid] * days * factor)
+                rejected = round(_REPORT_REJECTED[oid] * days * factor)
+
+            auto_share = None
+            if REPORT_MODES in metrics:
+                share = _REPORT_AUTO[oid] + (0.0 if days == 1 else rng.uniform(-3.0, 3.0))
+                auto_share = round(max(0.0, min(100.0, share)), 1)
+
+            rows.append(ReportRow(
+                object_id=oid,
+                name=option.name,
+                short_name=option.short_name,
+                avg_wait_s=avg_wait,
+                max_queue_m=max_queue,
+                accepted=accepted,
+                rejected=rejected,
+                auto_share_pct=auto_share,
+            ))
+
+        waits_known = [r.avg_wait_s for r in rows if r.avg_wait_s is not None]
+        queues_known = [r.max_queue_m for r in rows if r.max_queue_m is not None]
+        critical = sum(
+            1
+            for event in self._all_events()
+            if event.severity == "CRITICAL"
+            and event.traffic_object_id in selected_ids
+            and params.date_from <= event.occurred_at.date() <= params.date_to
+        )
+        kpi = ReportKpi(
+            avg_wait_s=round(sum(waits_known) / len(waits_known), 1) if waits_known else None,
+            max_queue_m=max(queues_known) if queues_known else None,
+            accepted=sum(r.accepted for r in rows if r.accepted is not None) if REPORT_DECISIONS in metrics else None,
+            rejected=sum(r.rejected for r in rows if r.rejected is not None) if REPORT_DECISIONS in metrics else None,
+            critical_events=critical,
+        )
+        return ReportResult(
+            generated_at=_now(),
+            params=params,
+            kpi=kpi,
+            hour_labels=tuple(f"{hour:02d}" for hour in range(24)),
+            wait_series=tuple(series),
+            rows=tuple(rows),
+        )
+
     # Внутренние методы
     def _overlay(self, detail: TrafficObjectDetail) -> TrafficObjectDetail:
         oid = detail.traffic_object_id
@@ -381,11 +829,23 @@ class MockDataProvider:
             self._add_proposal(detail, now)
             self._next_proposal.pop(oid, None)
             decisions = self._merged_decisions(detail)
+        changes: dict[str, Any] = {}
+        safety = self._safety.get(oid)
+        if safety is not None:
+            changes["safety_limit"] = SafetyLimitRead(
+                safety.max_wait_s, safety.min_cycle_s, safety.max_cycle_s,
+                safety.max_observation_age_s, safety.min_data_confidence, oid,
+            )
+        if self._net_cfg[oid].name != _OBJECT_BY_ID[oid][1]:
+            changes["name"] = self._net_cfg[oid].name
+        if self._net_cfg[oid].complex_name != _COMPLEX_BY_OBJECT[oid]:
+            changes["traffic_complex_name"] = self._net_cfg[oid].complex_name
         return replace(
             detail,
             control_state_code=state,
             state_changed_at=changed_at,
             decisions=decisions,
+            **changes,
         )
 
     def _merged_decisions(self, detail: TrafficObjectDetail) -> tuple[ControlDecisionRead, ...]:
@@ -449,14 +909,458 @@ class MockDataProvider:
         self._push_event(object_id, severity, event)
 
     def _push_event(self, object_id: int, severity: str, event: str) -> None:
-        short = _OBJECT_BY_ID[object_id][2]
-        self._events.insert(0, NotificationRow(_now(), severity, event, short, False))
-        del self._events[5:]
+        self._event_serial += 1
+        self._live_events.insert(0, EventRow(
+            event_log_id=_LIVE_ID_BASE + self._event_serial,
+            occurred_at=_now(),
+            event_type_code=_LIVE_EVENT_CODES.get(event, "STATE_CHANGED"),
+            event_type_name=event,
+            severity=severity.upper(),
+            traffic_object_id=object_id,
+            object_name=_OBJECT_BY_ID[object_id][2],
+            details=f"Выполнил: {_DEMO_USER_NAME}",
+            acknowledged_by=None,
+            acknowledged_by_name=None,
+            acknowledged_at=None,
+        ))
+
+    def _push_change(self, object_id: int, from_code: str, to_code: str,
+                     reason: str, note: str | None, user: str = _DEMO_USER_NAME) -> None:
+        self._change_serial += 1
+        self._live_changes.insert(0, StateChangeRow(
+            state_change_id=_LIVE_ID_BASE + self._change_serial,
+            changed_at=_now(),
+            traffic_object_id=object_id,
+            object_name=_OBJECT_BY_ID[object_id][2],
+            from_state_code=from_code,
+            to_state_code=to_code,
+            reason_code=reason,
+            user_name=user,
+            note=note,
+        ))
+
+    # Пользователи
+    def list_users(self) -> tuple[UserRow, ...]:
+        return tuple(sorted(self._users.values(), key=lambda u: u.login))
+
+    def create_user(self, request: UserCreateRequest) -> ActionResult:
+        login = request.login.strip()
+        if any(u.login.lower() == login.lower() for u in self._users.values()):
+            return ActionResult(False, "Пользователь с таким логином уже существует.")
+        problem = _check_user_fields(request.full_name, request.roles, request.password, required=True)
+        if problem:
+            return ActionResult(False, problem)
+        uid = max(self._users, default=0) + 1
+        self._users[uid] = UserRow(
+            uid, login, request.full_name.strip(), _sorted_roles(request.roles), False, None,
+            tuple(sorted(request.object_ids)) if "OPERATOR" in request.roles else (),
+        )
+        return ActionResult(True, f"Учётная запись «{login}» создана.")
+
+    def update_user(self, app_user_id: int, request: UserUpdateRequest) -> ActionResult:
+        user = self._users.get(app_user_id)
+        if user is None:
+            return ActionResult(False, "Пользователь не найден.")
+        full_name = user.full_name if request.full_name is None else request.full_name
+        roles = user.roles if request.roles is None else request.roles
+        problem = _check_user_fields(full_name, roles, request.password, required=False)
+        if problem:
+            return ActionResult(False, problem)
+        if request.is_blocked and "ADMIN" in user.roles and not any(
+            u.app_user_id != app_user_id and "ADMIN" in u.roles and not u.is_blocked
+            for u in self._users.values()
+        ):
+            return ActionResult(False, "Нельзя заблокировать последнего активного администратора.")
+        objects = user.object_ids if request.object_ids is None else tuple(sorted(request.object_ids))
+        self._users[app_user_id] = replace(
+            user,
+            full_name=full_name.strip(),
+            roles=_sorted_roles(roles),
+            is_blocked=user.is_blocked if request.is_blocked is None else request.is_blocked,
+            object_ids=objects if "OPERATOR" in roles else (),
+        )
+        if request.is_blocked is not None:
+            return ActionResult(True, "Учётная запись заблокирована." if request.is_blocked
+                                else "Учётная запись разблокирована.")
+        return ActionResult(True, "Изменения сохранены.")
+
+    # Допуск
+    def _state_of(self, object_id: int) -> str:
+        return self._state_override.get(object_id, (_OBJECT_BY_ID[object_id][3], self._t0))[0]
+
+    def list_admissions(self) -> tuple[AdmissionRow, ...]:
+        rows = []
+        for oid, name, short, *_rest in _OBJECTS:
+            run = _EVAL_RUNS.get(oid)
+            admission = self._admissions.get(oid)
+            rows.append(AdmissionRow(
+                object_id=oid, name=name, short_name=short,
+                control_state=self._state_of(oid),
+                is_covered=oid not in self._uncovered,
+                run_id=run[0] if run else None,
+                run_finished_at=self._t0 - timedelta(minutes=run[1]) if run else None,
+                admitted_at=admission[1] if admission else None,
+                admitted_by_name=admission[2] if admission else None,
+                revoked_at=admission[3] if admission else None,
+            ))
+        return tuple(rows)
+
+    def _admission_of(self, object_id: int) -> AdmissionRow | None:
+        return next((r for r in self.list_admissions() if r.object_id == object_id), None)
+
+    def admit_object(self, object_id: int) -> ActionResult:
+        row = self._admission_of(object_id)
+        if row is None:
+            return ActionResult(False, "Объект не найден.")
+        if not row.is_covered:
+            return ActionResult(False, "Объект вне зоны покрытия системы.")
+        if row.run_id is None:
+            return ActionResult(False, "Нет завершённого запуска оценки в SUMO.")
+        if row.is_active:
+            return ActionResult(False, "Допуск уже действует.")
+        if row.control_state == "MANUAL":
+            return ActionResult(False, "Объект на ручном управлении: сначала верните его оператору в режим поддержки решений.")
+        now = _now()
+        self._admissions[object_id] = (row.run_id, now, _ADMIN_NAME, None)
+        self._state_override[object_id] = ("AUTOMATED", now)
+        self._push_change(object_id, row.control_state, "AUTOMATED", "ADMIN_ADMISSION",
+                          f"Допуск на основании запуска оценки № {row.run_id}", _ADMIN_NAME)
+        return ActionResult(True, "Объект допущен к автоматизированному режиму.")
+
+    def revoke_admission(self, object_id: int) -> ActionResult:
+        row = self._admission_of(object_id)
+        if row is None or not row.is_active:
+            return ActionResult(False, "Действующего допуска нет.")
+        now = _now()
+        run, admitted_at, admitted_by, _ = self._admissions[object_id]
+        self._admissions[object_id] = (run, admitted_at, admitted_by, now)
+        self._state_override[object_id] = ("DECISION_SUPPORT", now)
+        self._push_change(object_id, row.control_state, "DECISION_SUPPORT", "ADMIN_REVOCATION",
+                          "Допуск отозван", _ADMIN_NAME)
+        return ActionResult(True, "Допуск отозван, объект переведён в режим поддержки решений.")
+
+    def set_decision_support(self, object_id: int) -> ActionResult:
+        row = self._admission_of(object_id)
+        if row is None:
+            return ActionResult(False, "Объект не найден.")
+        if not row.is_covered:
+            return ActionResult(False, "Объект вне зоны покрытия системы.")
+        if row.control_state == "DECISION_SUPPORT":
+            return ActionResult(False, "Объект уже в режиме поддержки решений.")
+        if row.is_active:
+            return ActionResult(False, "Сначала отзовите допуск к автоматизированному режиму.")
+        self._state_override[object_id] = ("DECISION_SUPPORT", _now())
+        self._push_change(object_id, row.control_state, "DECISION_SUPPORT", "ADMIN_SET", None, _ADMIN_NAME)
+        return ActionResult(True, "Установлен режим поддержки принятия решений.")
+
+    # Конфигурация сети
+    def complex_names(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(_COMPLEX_BY_OBJECT.values()))
+
+    def list_network_objects(self) -> tuple[NetworkObjectRow, ...]:
+        return tuple(self._net_cfg[row[0]] for row in _OBJECTS)
+
+    def update_network_object(self, object_id: int, update: NetworkObjectUpdate) -> ActionResult:
+        row = self._net_cfg.get(object_id)
+        if row is None:
+            return ActionResult(False, "Объект не найден.")
+        name = update.name.strip()
+        if not name or len(name) > 100:
+            return ActionResult(False, "Название объекта: от 1 до 100 символов.")
+        if update.command_ttl_s <= 0:
+            return ActionResult(False, "Срок действия команды должен быть больше нуля.")
+        if update.complex_name is not None and update.complex_name not in self.complex_names():
+            return ActionResult(False, "Светофорный комплекс не найден.")
+        sources = tuple(replace(src, is_active=src.name in update.active_sources) for src in row.sources)
+        if update.is_controllable and not any(src.is_active for src in sources):
+            return ActionResult(False, "Нельзя включить управляемость: нет ни одного активного источника наблюдений.")
+        if not update.is_controllable and row.is_controllable:
+            admission = self._admissions.get(object_id)
+            if admission is not None and admission[3] is None:
+                return ActionResult(False, "Объект допущен к автоматизированному режиму: сначала отзовите допуск.")
+        self._net_cfg[object_id] = replace(
+            row, name=name, complex_name=update.complex_name, is_controllable=update.is_controllable,
+            controller_endpoint=update.controller_endpoint.strip(), command_ttl_s=update.command_ttl_s,
+            sources=sources,
+        )
+        (self._uncovered.discard if update.is_controllable else self._uncovered.add)(object_id)
+        return ActionResult(True, "Конфигурация объекта сохранена.")
+
+    # Ограничения безопасности
+    def _program_cycle(self, object_id: int) -> int:
+        detail = _build_object_detail(object_id, self._seed)
+        if detail is None:
+            return 0
+        return sum(p.default_green_s + p.yellow_s + p.all_red_s for p in detail.signal_program.phases)
+
+    def list_safety_limits(self) -> tuple[SafetyRow, ...]:
+        rows = []
+        for oid, name, short, *_rest in _OBJECTS:
+            limit = self._safety.get(oid) or SafetyUpdate(*_SAFETY_DEFAULT)
+            rows.append(SafetyRow(
+                oid, name, short, limit.max_wait_s, limit.min_cycle_s, limit.max_cycle_s,
+                limit.max_observation_age_s, limit.min_data_confidence, self._program_cycle(oid),
+            ))
+        return tuple(rows)
+
+    def update_safety_limit(self, object_id: int, update: SafetyUpdate) -> ActionResult:
+        if object_id not in _OBJECT_BY_ID:
+            return ActionResult(False, "Объект не найден.")
+        if min(update.max_wait_s, update.min_cycle_s, update.max_cycle_s, update.max_observation_age_s) <= 0:
+            return ActionResult(False, "Временные параметры должны быть больше нуля.")
+        if update.max_cycle_s < update.min_cycle_s:
+            return ActionResult(False, "Максимальный цикл не может быть меньше минимального.")
+        if not 0.0 <= update.min_data_confidence <= 1.0:
+            return ActionResult(False, "Порог достоверности должен быть в диапазоне от 0 до 1.")
+        cycle = self._program_cycle(object_id)
+        if not update.min_cycle_s <= cycle <= update.max_cycle_s:
+            return ActionResult(
+                False, f"Действующая программа (цикл {cycle} с) не укладывается в диапазон "
+                       f"{update.min_cycle_s}–{update.max_cycle_s} с.",
+            )
+        old = self._safety.get(object_id) or SafetyUpdate(*_SAFETY_DEFAULT)
+        labels = (
+            ("Предельное время ожидания, с", "max_wait_s"),
+            ("Минимальный цикл, с", "min_cycle_s"),
+            ("Максимальный цикл, с", "max_cycle_s"),
+            ("Предельный возраст наблюдения, с", "max_observation_age_s"),
+            ("Порог достоверности данных", "min_data_confidence"),
+        )
+        changed = [(t, getattr(old, f), getattr(update, f)) for t, f in labels if getattr(old, f) != getattr(update, f)]
+        if not changed:
+            return ActionResult(False, "Значения не изменились.")
+        self._safety[object_id] = update
+        for title, before, after in changed:
+            self._param_changes.insert(0, ParameterChangeRow(
+                _LIVE_ID_BASE + len(self._param_changes) + 1, _now(), object_id, _OBJECT_BY_ID[object_id][2],
+                title, str(before), str(after), _ADMIN_NAME,
+            ))
+        self._push_event(object_id, "info", "Изменены параметры ограничений")
+        return ActionResult(True, "Ограничения безопасности сохранены, изменение записано в журнал.")
+
+    def list_parameter_changes(self) -> tuple[ParameterChangeRow, ...]:
+        return tuple(sorted(self._param_changes, key=lambda r: r.changed_at, reverse=True))
+
+    def _live_view(self) -> list[EventRow]:
+        return [_with_ack(row, self._ack.get(row.event_log_id)) for row in self._live_events]
+
+    def _all_events(self) -> list[EventRow]:
+        rows: list[EventRow] = []
+        for index, seed in enumerate(_EVENT_SEED, start=1):
+            rows.append(_with_ack(_seed_event(index, self._t0, seed), self._ack.get(index)))
+        rows.extend(self._live_view())
+        return rows
 
 def _now() -> datetime:
     return datetime.now().replace(microsecond=0)
 
-QueueSeries = WaitSeries  # ряд значений по подходу: (название, значения)
+_EVENT_TYPES = {
+    "LOGIN_SUCCESS": ("Успешный вход", "INFO"),
+    "LOGIN_FAILED": ("Неудачная попытка входа", "WARNING"),
+    "USER_CHANGED": ("Изменение учётной записи", "INFO"),
+    "PARAMETER_CHANGED": ("Изменение параметров", "INFO"),
+    "STATE_CHANGED": ("Смена состояния объекта", "INFO"),
+    "DECISION_APPLIED": ("Применено решение в автоматизированном режиме", "INFO"),
+    "DECISION_REJECTED": ("Решение отклонено", "WARNING"),
+    "DATA_UNRELIABLE": ("Недостоверные данные наблюдения", "WARNING"),
+    "SOURCE_FAILURE": ("Отказ источника наблюдений", "CRITICAL"),
+    "CONTROLLER_LINK_LOST": ("Потеря связи с контроллером", "CRITICAL"),
+    "FALLBACK_TO_CLASSIC": ("Переход на классический режим", "CRITICAL"),
+    "INCIDENT_SUSPECTED": ("Подозрение на происшествие", "WARNING"),
+    "PROCESS_FAILURE": ("Сбой процесса серверной части", "CRITICAL"),
+    "SIMULATION_FINISHED": ("Завершён запуск моделирования", "INFO"),
+}
+
+_LIVE_EVENT_CODES = {
+    "Решение подтверждено оператором": "DECISION_APPLIED",
+    "Решение отклонено": "DECISION_REJECTED",
+    "Перехват управления оператором": "STATE_CHANGED",
+    "Возврат в режим поддержки принятия решений": "STATE_CHANGED",
+    "Команда оператора передана контроллеру": "DECISION_APPLIED",
+    "Изменены параметры ограничений": "PARAMETER_CHANGED",
+}
+
+_EVENT_SEED = (
+    (3, "FALLBACK_TO_CLASSIC", 4,
+     "Недостоверные данные наблюдения: объект переведён на классическую программу", None, 0),
+    (9, "DATA_UNRELIABLE", 4, "Достоверность данных 41 % ниже порога 70 %", None, 0),
+    (18, "INCIDENT_SUSPECTED", 5,
+     "Подход 3, полоса 1: очередь 95 м не сокращается, возможна блокировка полосы", None, 0),
+    (27, "DECISION_REJECTED", 2, "Оператор отклонил решение: не соответствует обстановке", None, 0),
+    (41, "DECISION_APPLIED", 1,
+     "Метод DQL со сдвигом ASCT: решение передано контроллеру без подтверждения", _DEMO_USER_NAME, 2),
+    (58, "STATE_CHANGED", 5,
+     "Режим DECISION_SUPPORT -> MANUAL (перехват управления оператором)", _DEMO_USER_NAME, 3),
+    (95, "SOURCE_FAILURE", 4, "Источник «Камера подхода 2» не отвечает более 30 с", None, 0),
+    (140, "LOGIN_FAILED", None, "Неудачная попытка входа, логин: petrov", None, 0),
+    (230, "PARAMETER_CHANGED", 3,
+     "Изменены ограничения безопасности: предельное ожидание 120 с", _ADMIN_NAME, 5),
+    (310, "DECISION_APPLIED", 6,
+     "Метод ASCT: правила ASCT, решение передано контроллеру без подтверждения", None, 0),
+    (420, "LOGIN_SUCCESS", None, "Вход в систему: ivanov", _DEMO_USER_NAME, 1),
+    (1500, "DECISION_REJECTED", 2, "Оператор отклонил решение: цикл превышает допустимый", _DEMO_USER_NAME, 4),
+    (1700, "STATE_CHANGED", 2, "Режим CLASSIC -> DECISION_SUPPORT (ADMIN_SET)", _ADMIN_NAME, 1),
+    (2900, "DATA_UNRELIABLE", 4, "Достоверность данных 52 % ниже порога 70 %", None, 0),
+    (4000, "STATE_CHANGED", 1, "Режим DECISION_SUPPORT -> AUTOMATED (ADMIN_ADMISSION)", _ADMIN_NAME, 1),
+    (4300, "INCIDENT_SUSPECTED", 3,
+     "Подход 1, полоса 2: остановившееся транспортное средство", _DEMO_USER_NAME, 6),
+    (5000, "STATE_CHANGED", 6, "Режим DECISION_SUPPORT -> AUTOMATED (ADMIN_ADMISSION)", _ADMIN_NAME, 2),
+    (5800, "DECISION_APPLIED", 1,
+     "Метод DQL со сдвигом ASCT: решение передано контроллеру без подтверждения", None, 0),
+    (7200, "LOGIN_FAILED", None, "Неудачная попытка входа, логин: admin2", _ADMIN_NAME, 10),
+    (8800, "SIMULATION_FINISHED", None,
+     "Завершён запуск оценки № 4: среднее ожидание 21,4 с", _DEMO_USER_NAME, 30),
+    (9000, "STATE_CHANGED", 1, "Режим AUTOMATED -> DECISION_SUPPORT (ADMIN_REVOCATION)", _ADMIN_NAME, 1),
+    (11500, "PARAMETER_CHANGED", 1, "Изменены ограничения безопасности: цикл 40–120 с", _ADMIN_NAME, 3),
+    (13000, "CONTROLLER_LINK_LOST", 5,
+     "Контроллер не отвечает, объект переведён на классическую программу", _ADMIN_NAME, 12),
+    (15000, "DECISION_REJECTED", 3, "Решение отклонено проверкой допустимости: временные параметры", None, 0),
+    (19500, "DECISION_APPLIED", 6,
+     "Метод DQL со сдвигом ASCT: решение передано контроллеру без подтверждения", None, 0),
+    (26000, "PROCESS_FAILURE", None,
+     "Процесс оперативного контура завершился с ошибкой и перезапущен", _ADMIN_NAME, 20),
+    (31000, "USER_CHANGED", None, "Создана учётная запись petrov, роль: OPERATOR", _ADMIN_NAME, 1),
+    (35000, "FALLBACK_TO_CLASSIC", 4,
+     "Недостоверные данные наблюдения: объект переведён на классическую программу", _ADMIN_NAME, 8),
+)
+
+_USER_SEED = {
+    1: (UserRow(1, "ivanov", "Иванов И. И.", ("OPERATOR",), False, None, (1, 2, 3, 5)), 20),
+    2: (UserRow(2, "smirnov", "Смирнов П. А.", ("ADMIN",), False, None, ()), 95),
+    3: (UserRow(3, "petrova", "Петрова А. С.", ("OPERATOR",), False, None, (4, 6)), 1500),
+    4: (UserRow(4, "sidorov", "Сидоров К. Л.", ("RESEARCHER",), False, None, ()), 4300),
+    5: (UserRow(5, "kuznetsov", "Кузнецов Д. В.", ("OPERATOR", "RESEARCHER"), True, None, (2,)), 20000),
+}
+
+_EVAL_RUNS = {1: (4, 4300), 2: (7, 2900), 5: (9, 1200), 6: (4, 4300)}
+_ADMISSION_SEED = {1: (4, 4000), 6: (4, 5000)}
+_UNCOVERED = {4}
+
+def _sorted_roles(roles: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(code for code in ROLE_CODES if code in roles)
+
+def _check_user_fields(full_name: str, roles: tuple[str, ...], password: str | None,
+                       required: bool) -> str | None:
+    if not full_name.strip():
+        return "Укажите ФИО."
+    if not roles:
+        return "Выберите хотя бы одну роль."
+    if (required or password) and len(password or "") < 8:
+        return "Пароль должен содержать не менее 8 символов."
+    return None
+
+_NETWORK_SEED = {
+    1: ("SUMO", "sumo://tls-1", 30, (("Источник SUMO", "SUMO", True), ("Камера К-1", "CAMERA", True))),
+    2: ("SUMO", "sumo://tls-2", 30, (("Источник SUMO", "SUMO", True), ("Камера К-2", "CAMERA", True))),
+    3: ("SUMO", "sumo://tls-3", 30, (("Источник SUMO", "SUMO", True),)),
+    4: ("FIELD", "10.20.4.14:502", 20, (("Камера К-4", "CAMERA", False),)),
+    5: ("SUMO", "sumo://tls-5", 30, (("Источник SUMO", "SUMO", True), ("Радар Р-5", "RADAR", True))),
+    6: ("SUMO", "sumo://tls-6", 30, (("Источник SUMO", "SUMO", True), ("Камера К-6", "CAMERA", True))),
+}
+
+_SAFETY_DEFAULT = (120, 40, 120, 10, 0.7)
+# минут назад, объект, параметр, было, стало
+_PARAM_SEED = (
+    (2600, 2, "Предельное время ожидания, с", "90", "120"),
+    (7200, 5, "Предельный возраст наблюдения, с", "15", "10"),
+    (14400, 1, "Порог достоверности данных", "0.6", "0.7"),
+)
+
+_CHANGE_SEED = (
+    (3, 4, "DECISION_SUPPORT", "CLASSIC", "DATA_FAILURE", None, "Недостоверные данные наблюдения"),
+    (58, 5, "DECISION_SUPPORT", "MANUAL", "OPERATOR_TAKEOVER", _DEMO_USER_NAME,
+     "Перехват управления оператором"),
+    (1700, 2, "CLASSIC", "DECISION_SUPPORT", "ADMIN_SET", _ADMIN_NAME, None),
+    (4000, 1, "DECISION_SUPPORT", "AUTOMATED", "ADMIN_ADMISSION", _ADMIN_NAME,
+     "Допуск на основании запуска оценки № 4"),
+    (5000, 6, "DECISION_SUPPORT", "AUTOMATED", "ADMIN_ADMISSION", _ADMIN_NAME,
+     "Допуск на основании запуска оценки № 4"),
+    (9000, 1, "AUTOMATED", "DECISION_SUPPORT", "ADMIN_REVOCATION", _ADMIN_NAME, "Допуск отозван"),
+    (12900, 5, "CLASSIC", "DECISION_SUPPORT", "ADMIN_SET", _ADMIN_NAME, None),
+    (13000, 5, "DECISION_SUPPORT", "CLASSIC", "LINK_LOST", None, "Потеря связи с контроллером"),
+    (34000, 4, "CLASSIC", "DECISION_SUPPORT", "ADMIN_SET", _ADMIN_NAME, None),
+    (35000, 4, "DECISION_SUPPORT", "CLASSIC", "DATA_FAILURE", None, "Недостоверные данные наблюдения"),
+)
+
+def _seed_event(index: int, t0: datetime, seed: tuple) -> EventRow:
+    minutes, code, object_id, details, ack_by, ack_after = seed
+    name, severity = _EVENT_TYPES[code]
+    occurred = t0 - timedelta(minutes=minutes)
+    return EventRow(
+        event_log_id=index,
+        occurred_at=occurred,
+        event_type_code=code,
+        event_type_name=name,
+        severity=severity,
+        traffic_object_id=object_id,
+        object_name=_OBJECT_BY_ID[object_id][2] if object_id is not None else None,
+        details=details,
+        acknowledged_by=_USER_IDS.get(ack_by) if ack_by else None,
+        acknowledged_by_name=ack_by,
+        acknowledged_at=occurred + timedelta(minutes=ack_after) if ack_by else None,
+    )
+
+def _with_ack(row: EventRow, ack: tuple[str, datetime] | None) -> EventRow:
+    if ack is None:
+        return row
+    name, moment = ack
+    return replace(
+        row,
+        acknowledged_by=_USER_IDS.get(name),
+        acknowledged_by_name=name,
+        acknowledged_at=moment,
+    )
+
+def _in_period(moment: datetime, event_filter: EventFilter) -> bool:
+    if event_filter.date_from is not None and moment < event_filter.date_from:
+        return False
+    if event_filter.date_to is not None and moment > event_filter.date_to:
+        return False
+    return True
+
+def _event_matches(row: EventRow, event_filter: EventFilter) -> bool:
+    if not _in_period(row.occurred_at, event_filter):
+        return False
+    if event_filter.traffic_object_id is not None and row.traffic_object_id != event_filter.traffic_object_id:
+        return False
+    if event_filter.severity is not None and row.severity != event_filter.severity:
+        return False
+    if event_filter.only_unacknowledged and row.is_acknowledged:
+        return False
+    return True
+
+def _decision_log_note(decision: ControlDecisionRead) -> str:
+    if decision.reject_reason:
+        return decision.reject_reason
+    if decision.decision_status_code == _PENDING:
+        return "Ожидает решения оператора"
+    if decision.decision_status_code == "SENT" and decision.decided_by is None:
+        return "Передано без участия оператора"
+    return "—"
+
+_REPORT_WAIT = {1: 21.0, 2: 31.0, 3: 17.0, 4: 14.0, 5: 41.0, 6: 20.0}
+_REPORT_QUEUE = {1: 38.0, 2: 62.0, 3: 24.0, 4: 17.0, 5: 55.0, 6: 41.0}
+_REPORT_ACCEPTED = {1: 3, 2: 2, 3: 2, 4: 1, 5: 2, 6: 4}
+_REPORT_REJECTED = {1: 1, 2: 1, 3: 0, 4: 0, 5: 0, 6: 1}
+_REPORT_AUTO = {1: 78.0, 2: 12.0, 3: 8.0, 4: 0.0, 5: 5.0, 6: 61.0}
+
+def _hour_profile(hour: int) -> float:
+    middle = hour + 0.5
+    morning = math.exp(-(((middle - 8.0) / 2.0) ** 2))
+    evening = math.exp(-(((middle - 17.5) / 2.5) ** 2))
+    return 0.35 + morning + 0.9 * evening
+
+_PROFILE = tuple(_hour_profile(hour) for hour in range(24))
+_WAIT_SHAPE = tuple(value / (sum(_PROFILE) / 24) for value in _PROFILE)
+
+def _report_waits(object_id: int, days: int, rng: random.Random) -> list[float]:
+    base = _REPORT_WAIT[object_id]
+    factor = 1.0 if days == 1 else rng.uniform(0.94, 1.06)
+    raw = [base * _WAIT_SHAPE[hour] * (1 + rng.uniform(-0.04, 0.04)) for hour in range(24)]
+    scale = base * factor / (sum(raw) / 24)
+    return [round(value * scale, 1) for value in raw]
+
+QueueSeries = WaitSeries
 
 @dataclass(frozen=True)
 class LaneMovementRead:
@@ -609,19 +1513,25 @@ class ObjectDetailProvider(Protocol):
 
 class ControlActions(Protocol):
     def confirm_decision(self, decision_id: int, note: str | None = None) -> ActionResult: ...
-
     def reject_decision(self, decision_id: int, reason: str) -> ActionResult: ...
-
     def take_over(self, object_id: int, note: str | None = None) -> ActionResult: ...
-
     def release_manual(self, object_id: int, note: str | None = None) -> ActionResult: ...
-
     def preview_manual(self, request: ManualCommandRequest) -> ValidationReport: ...
-
     def send_manual(self, request: ManualCommandRequest) -> ActionResult: ...
 
 
-class DataProvider(OverviewProvider, ObjectDetailProvider, ControlActions, Protocol):
+class DataProvider(
+    OverviewProvider,
+    ObjectDetailProvider,
+    ControlActions,
+    EventsProvider,
+    ReportsProvider,
+    UsersProvider,
+    AdmissionsProvider,
+    NetworkConfigProvider,
+    SafetyProvider,
+    Protocol,
+):
     """Полный поставщик данных клиента."""
 
 def _cut(parts: list[str]) -> str:

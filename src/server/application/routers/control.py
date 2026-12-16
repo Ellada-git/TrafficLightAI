@@ -24,6 +24,7 @@ from src.shared.schemas import (
     SetModeRequest,
     StateChangeRead,
     UserInfo,
+    ValidationReport,
 )
 
 router = APIRouter(tags=["Управление режимами и решениями"])
@@ -206,3 +207,12 @@ async def submit_manual_command(
     scope: OperatorScopeDep,
 ) -> ControlDecisionRead:
     return await service.submit_manual_command(session, operator, scope, body)
+
+@router.post("/control/manual-command/validate", response_model=ValidationReport)
+async def validate_manual_command(
+    body: ManualCommandRequest,
+    session: SessionDep,
+    _operator: OperatorDep,
+    scope: OperatorScopeDep,
+) -> ValidationReport:
+    return await service.validate_manual_command(session, scope, body)

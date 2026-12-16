@@ -55,6 +55,10 @@ from src.shared.schemas.events import (
     WsSubscribedPayload,
     WsUnsubscribe,
 )
+from src.shared.schemas.assignments import (
+    OperatorAssignmentRead,
+    OperatorAssignmentsPut,
+)
 from src.shared.schemas.network import (
     ApproachCreate,
     ApproachDetail,
@@ -279,4 +283,6 @@ __all__ = [
     "ValidationCheckCode",
     "ValidationCheckRead",
     "VehicleTypeRead",
+    "OperatorAssignmentRead",
+    "OperatorAssignmentsPut",
 ]
