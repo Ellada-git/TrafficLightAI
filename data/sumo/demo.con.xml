@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Разрешённые направления: полоса 0 (правая) - направо и прямо, полоса 1 (левая) - налево -->
+<connections>
+    <connection from="N1J1" to="J1W1" fromLane="0" toLane="0"/>
+    <connection from="N1J1" to="J1S1" fromLane="0" toLane="0"/>
+    <connection from="N1J1" to="J1J2" fromLane="1" toLane="1"/>
+    <connection from="J2J1" to="J1N1" fromLane="0" toLane="0"/>
+    <connection from="J2J1" to="J1W1" fromLane="0" toLane="0"/>
+    <connection from="J2J1" to="J1S1" fromLane="1" toLane="1"/>
+    <connection from="S1J1" to="J1J2" fromLane="0" toLane="0"/>
+    <connection from="S1J1" to="J1N1" fromLane="0" toLane="0"/>
+    <connection from="S1J1" to="J1W1" fromLane="1" toLane="1"/>
+    <connection from="W1J1" to="J1S1" fromLane="0" toLane="0"/>
+    <connection from="W1J1" to="J1J2" fromLane="0" toLane="0"/>
+    <connection from="W1J1" to="J1N1" fromLane="1" toLane="1"/>
+    <connection from="N2J2" to="J2J1" fromLane="0" toLane="0"/>
+    <connection from="N2J2" to="J2S2" fromLane="0" toLane="0"/>
+    <connection from="N2J2" to="J2E2" fromLane="1" toLane="1"/>
+    <connection from="E2J2" to="J2N2" fromLane="0" toLane="0"/>
+    <connection from="E2J2" to="J2J1" fromLane="0" toLane="0"/>
+    <connection from="E2J2" to="J2S2" fromLane="1" toLane="1"/>
+    <connection from="S2J2" to="J2E2" fromLane="0" toLane="0"/>
+    <connection from="S2J2" to="J2N2" fromLane="0" toLane="0"/>
+    <connection from="S2J2" to="J2J1" fromLane="1" toLane="1"/>
+    <connection from="J1J2" to="J2S2" fromLane="0" toLane="0"/>
+    <connection from="J1J2" to="J2E2" fromLane="0" toLane="0"/>
+    <connection from="J1J2" to="J2N2" fromLane="1" toLane="1"/>
+</connections>

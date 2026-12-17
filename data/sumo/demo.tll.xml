@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Базовые программы (цикл 65 с). Порядок тактов каждой фазы: зелёный, жёлтый, всеобщий красный.
+     Индексы сигналов: север 0-2, восток 3-5, юг 6-8, запад 9-11 (направо, прямо, налево). -->
+<tlLogics>
+    <tlLogic id="J1" type="static" programID="0" offset="0">
+        <phase duration="30" state="GGgrrrGGgrrr"/>  <!-- Север-Юг: зелёный -->
+        <phase duration="3" state="yyyrrryyyrrr"/>  <!-- Север-Юг: жёлтый -->
+        <phase duration="2" state="rrrrrrrrrrrr"/>  <!-- всеобщий красный -->
+        <phase duration="25" state="rrrGGgrrrGGg"/>  <!-- Запад-Восток: зелёный -->
+        <phase duration="3" state="rrryyyrrryyy"/>  <!-- Запад-Восток: жёлтый -->
+        <phase duration="2" state="rrrrrrrrrrrr"/>  <!-- всеобщий красный -->
+    </tlLogic>
+    <tlLogic id="J2" type="static" programID="0" offset="0">
+        <phase duration="30" state="GGgrrrGGgrrr"/>  <!-- Север-Юг: зелёный -->
+        <phase duration="3" state="yyyrrryyyrrr"/>  <!-- Север-Юг: жёлтый -->
+        <phase duration="2" state="rrrrrrrrrrrr"/>  <!-- всеобщий красный -->
+        <phase duration="25" state="rrrGGgrrrGGg"/>  <!-- Запад-Восток: зелёный -->
+        <phase duration="3" state="rrryyyrrryyy"/>  <!-- Запад-Восток: жёлтый -->
+        <phase duration="2" state="rrrrrrrrrrrr"/>  <!-- всеобщий красный -->
+    </tlLogic>
+    <connection from="N1J1" to="J1W1" fromLane="0" toLane="0" tl="J1" linkIndex="0"/>
+    <connection from="N1J1" to="J1S1" fromLane="0" toLane="0" tl="J1" linkIndex="1"/>
+    <connection from="N1J1" to="J1J2" fromLane="1" toLane="1" tl="J1" linkIndex="2"/>
+    <connection from="J2J1" to="J1N1" fromLane="0" toLane="0" tl="J1" linkIndex="3"/>
+    <connection from="J2J1" to="J1W1" fromLane="0" toLane="0" tl="J1" linkIndex="4"/>
+    <connection from="J2J1" to="J1S1" fromLane="1" toLane="1" tl="J1" linkIndex="5"/>
+    <connection from="S1J1" to="J1J2" fromLane="0" toLane="0" tl="J1" linkIndex="6"/>
+    <connection from="S1J1" to="J1N1" fromLane="0" toLane="0" tl="J1" linkIndex="7"/>
+    <connection from="S1J1" to="J1W1" fromLane="1" toLane="1" tl="J1" linkIndex="8"/>
+    <connection from="W1J1" to="J1S1" fromLane="0" toLane="0" tl="J1" linkIndex="9"/>
+    <connection from="W1J1" to="J1J2" fromLane="0" toLane="0" tl="J1" linkIndex="10"/>
+    <connection from="W1J1" to="J1N1" fromLane="1" toLane="1" tl="J1" linkIndex="11"/>
+    <connection from="N2J2" to="J2J1" fromLane="0" toLane="0" tl="J2" linkIndex="0"/>
+    <connection from="N2J2" to="J2S2" fromLane="0" toLane="0" tl="J2" linkIndex="1"/>
+    <connection from="N2J2" to="J2E2" fromLane="1" toLane="1" tl="J2" linkIndex="2"/>
+    <connection from="E2J2" to="J2N2" fromLane="0" toLane="0" tl="J2" linkIndex="3"/>
+    <connection from="E2J2" to="J2J1" fromLane="0" toLane="0" tl="J2" linkIndex="4"/>
+    <connection from="E2J2" to="J2S2" fromLane="1" toLane="1" tl="J2" linkIndex="5"/>
+    <connection from="S2J2" to="J2E2" fromLane="0" toLane="0" tl="J2" linkIndex="6"/>
+    <connection from="S2J2" to="J2N2" fromLane="0" toLane="0" tl="J2" linkIndex="7"/>
+    <connection from="S2J2" to="J2J1" fromLane="1" toLane="1" tl="J2" linkIndex="8"/>
+    <connection from="J1J2" to="J2S2" fromLane="0" toLane="0" tl="J2" linkIndex="9"/>
+    <connection from="J1J2" to="J2E2" fromLane="0" toLane="0" tl="J2" linkIndex="10"/>
+    <connection from="J1J2" to="J2N2" fromLane="1" toLane="1" tl="J2" linkIndex="11"/>
+</tlLogics>

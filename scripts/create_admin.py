@@ -17,7 +17,6 @@ from src.shared.models import AppRole, AppUser, UserRole  # noqa: E402
 
 MIN_PASSWORD_LENGTH = 8
 
-
 def _read_password() -> str | None:
     from_env = os.environ.get("TLAI_ADMIN_PASSWORD")
     if from_env:
@@ -29,7 +28,7 @@ def _read_password() -> str | None:
     return password
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description="Создание учётной записи администратора")
     parser.add_argument("--login", required=True)
     parser.add_argument("--full-name", default="Администратор")
     parser.add_argument(

@@ -302,6 +302,7 @@ class SumoTrafficController(TrafficController):
         self._pending_offset_s = 0.0
         self._ext_index = -1
         self._ext_applied_s = 0.0
+        self._ext_until_sim = 0.0
 
     @property
     def active(self) -> bool:
@@ -324,6 +325,9 @@ class SumoTrafficController(TrafficController):
         except Exception as exc:  # noqa: BLE001
             raise AdapterError(f"Не удалось прочитать фазу TLS {self._tls}: {exc}") from exc
 
+        if index != self._ext_index or sim_time > self._ext_until_sim:
+            self._ext_index = -1
+            self._ext_applied_s = 0.0
         slot = self._slots[index] if 0 <= index < len(self._slots) else None
         if slot is None:
             return ControllerPhaseState(
@@ -375,6 +379,7 @@ class SumoTrafficController(TrafficController):
             )
         green_by_phase = {p.phase_id: p.green_s for p in ordered}
 
+        current = self.read_phase()  # до переключения программы
         trafficlight = self._conn.trafficlight
         logic = copy.deepcopy(self._base_logic)
         logic.programID = COMMAND_PROGRAM_ID
@@ -391,8 +396,7 @@ class SumoTrafficController(TrafficController):
         self._active = True
         self._valid_until_sim = sim_time + command.ttl_s
         self._pending_offset_s = float(command.offset_s or 0)
-        self._ext_index = -1
-        self._ext_applied_s = 0.0
+        self._resume(logic.currentPhaseIndex, current.elapsed_s)
         self._apply_pending_offset()
 
         now = self._clock()
@@ -419,17 +423,36 @@ class SumoTrafficController(TrafficController):
     def release(self) -> None:
         if not self._active:
             return
+        current = self.read_phase()
         try:
+            index = int(self._conn.trafficlight.getPhase(self._tls))
             self._conn.trafficlight.setProgram(self._tls, self._base_program_id)
+            self._durations = list(self._base_durations)
+            self._resume(index, current.elapsed_s)
         except Exception as exc:  # noqa: BLE001
             raise AdapterError(
                 f"Не удалось вернуть программу TLS {self._tls}: {exc}"
             ) from exc
-        self._durations = list(self._base_durations)
         self._active = False
         self._pending_offset_s = 0.0
+
+    def _resume(self, index: int, elapsed_s: float) -> None:
         self._ext_index = -1
         self._ext_applied_s = 0.0
+        if not 0 <= index < len(self._slots):
+            return
+        slot = self._slots[index]
+        duration = self._durations[index]
+        remaining = duration - elapsed_s
+        if slot.interval is Interval.GREEN:
+            remaining = max(remaining, self._phase_by_no[slot.phase_no].min_green_s - elapsed_s)
+        remaining = max(remaining, 0.0)
+        trafficlight = self._conn.trafficlight
+        trafficlight.setPhase(self._tls, index)
+        trafficlight.setPhaseDuration(self._tls, remaining)
+        self._ext_index = index
+        self._ext_applied_s = elapsed_s + remaining - duration
+        self._ext_until_sim = float(self._conn.simulation.getTime()) + remaining
 
     def _apply_pending_offset(self) -> None:
         if self._pending_offset_s <= 0:
@@ -441,7 +464,7 @@ class SumoTrafficController(TrafficController):
         if slot is None or slot.interval is not Interval.GREEN:
             return  # жёлтый и всеобщий красный не продлеваются: сдвиг ждёт зелёного
 
-        if self._ext_index != index:
+        if self._ext_index != index or sim_time > self._ext_until_sim:
             self._ext_index = index
             self._ext_applied_s = 0.0
         max_green = self._phase_by_no[slot.phase_no].max_green_s
@@ -451,5 +474,6 @@ class SumoTrafficController(TrafficController):
             return
         remaining = max(float(trafficlight.getNextSwitch(self._tls)) - sim_time, 0.0)
         trafficlight.setPhaseDuration(self._tls, remaining + extension)
+        self._ext_until_sim = sim_time + remaining + extension
         self._ext_applied_s += extension
         self._pending_offset_s -= extension

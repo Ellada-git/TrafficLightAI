@@ -151,6 +151,10 @@ class FakeTrafficLight:
         self.calls.append(("setProgram", tls_id, program_id))
         self.active = program_id
 
+    def setPhase(self, tls_id: str, index: int) -> None:  # noqa: N802
+        self.calls.append(("setPhase", tls_id, index))
+        self.phase_index = index
+
     def setPhaseDuration(self, tls_id: str, seconds: float) -> None:  # noqa: N802
         self.calls.append(("setPhaseDuration", tls_id, seconds))
 
@@ -460,10 +464,10 @@ def test_offset_extends_current_green_immediately() -> None:
     world.trafficlight.phase_index = 0
     world.trafficlight.next_switch = 110.0  # осталось 10 с
     assert controller.apply(_command(offset=8)).ok
-    assert _calls(world, "setPhaseDuration") == [("setPhaseDuration", "J1", 18.0)]
+    assert _calls(world, "setPhaseDuration")[-1] == ("setPhaseDuration", "J1", 18.0)
 
     controller.tick()  # сдвиг уже внесён целиком
-    assert len(_calls(world, "setPhaseDuration")) == 1
+    assert len(_calls(world, "setPhaseDuration")) == 2
 
 @pytest.mark.parametrize("index", [1, 2, 4, 5])
 def test_offset_never_extends_yellow_or_all_red(index: int) -> None:
@@ -471,28 +475,28 @@ def test_offset_never_extends_yellow_or_all_red(index: int) -> None:
     world.trafficlight.phase_index = index
     controller.apply(_command(offset=8))
     controller.tick()
-    assert _calls(world, "setPhaseDuration") == []
+    assert len(_calls(world, "setPhaseDuration")) == 1  # только восстановление такта
 
 def test_offset_waits_for_next_green() -> None:
     controller, world = _controller()
     world.trafficlight.phase_index = 1  # жёлтый
     controller.apply(_command(offset=8))
-    assert _calls(world, "setPhaseDuration") == []
+    assert len(_calls(world, "setPhaseDuration")) == 1
 
     world.trafficlight.phase_index = 3  # зелёный второй фазы
     world.trafficlight.next_switch = 106.0  # осталось 6 с
     controller.tick()
-    assert _calls(world, "setPhaseDuration") == [("setPhaseDuration", "J1", 14.0)]
+    assert _calls(world, "setPhaseDuration")[-1] == ("setPhaseDuration", "J1", 14.0)
 
 def test_offset_is_limited_by_max_green_and_carried_over() -> None:
     controller, world = _controller()
     world.trafficlight.phase_index = 0
     world.trafficlight.next_switch = 110.0
     controller.apply(_command(g1=55, offset=8))  # запас до 60 с - 5 с
-    assert _calls(world, "setPhaseDuration") == [("setPhaseDuration", "J1", 15.0)]
+    assert _calls(world, "setPhaseDuration")[-1] == ("setPhaseDuration", "J1", 15.0)
 
     controller.tick()  # в той же фазе запаса больше нет
-    assert len(_calls(world, "setPhaseDuration")) == 1
+    assert len(_calls(world, "setPhaseDuration")) == 2
 
     world.trafficlight.phase_index = 3
     world.trafficlight.next_switch = 106.0

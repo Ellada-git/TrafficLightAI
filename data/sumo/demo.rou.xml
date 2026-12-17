@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Транспортный спрос на сутки; интервалы прибытия случайные (пуассоновский поток) -->
+<routes>
+    <vType id="car" vClass="passenger" length="4.5" probability="0.85"/>
+    <vType id="truck" vClass="truck" length="10" probability="0.08"/>
+    <vType id="bus" vClass="bus" length="12" probability="0.07"/>
+    <vTypeDistribution id="mix" vTypes="car truck bus"/>
+
+    <flow id="f_W1J1_J2E2" type="mix" from="W1J1" to="J2E2" begin="0" end="86400" period="exp(0.1111)" departLane="best" departSpeed="max"/>  <!-- 400 авт./ч -->
+    <flow id="f_W1J1_J1N1" type="mix" from="W1J1" to="J1N1" begin="0" end="86400" period="exp(0.0167)" departLane="best" departSpeed="max"/>  <!-- 60 авт./ч -->
+    <flow id="f_W1J1_J1S1" type="mix" from="W1J1" to="J1S1" begin="0" end="86400" period="exp(0.0167)" departLane="best" departSpeed="max"/>  <!-- 60 авт./ч -->
+    <flow id="f_E2J2_J1W1" type="mix" from="E2J2" to="J1W1" begin="0" end="86400" period="exp(0.0972)" departLane="best" departSpeed="max"/>  <!-- 350 авт./ч -->
+    <flow id="f_E2J2_J2N2" type="mix" from="E2J2" to="J2N2" begin="0" end="86400" period="exp(0.0139)" departLane="best" departSpeed="max"/>  <!-- 50 авт./ч -->
+    <flow id="f_E2J2_J2S2" type="mix" from="E2J2" to="J2S2" begin="0" end="86400" period="exp(0.0139)" departLane="best" departSpeed="max"/>  <!-- 50 авт./ч -->
+    <flow id="f_N1J1_J1S1" type="mix" from="N1J1" to="J1S1" begin="0" end="86400" period="exp(0.0556)" departLane="best" departSpeed="max"/>  <!-- 200 авт./ч -->
+    <flow id="f_N1J1_J2E2" type="mix" from="N1J1" to="J2E2" begin="0" end="86400" period="exp(0.0167)" departLane="best" departSpeed="max"/>  <!-- 60 авт./ч -->
+    <flow id="f_S1J1_J1N1" type="mix" from="S1J1" to="J1N1" begin="0" end="86400" period="exp(0.0500)" departLane="best" departSpeed="max"/>  <!-- 180 авт./ч -->
+    <flow id="f_S1J1_J2E2" type="mix" from="S1J1" to="J2E2" begin="0" end="86400" period="exp(0.0167)" departLane="best" departSpeed="max"/>  <!-- 60 авт./ч -->
+    <flow id="f_N2J2_J2S2" type="mix" from="N2J2" to="J2S2" begin="0" end="86400" period="exp(0.0500)" departLane="best" departSpeed="max"/>  <!-- 180 авт./ч -->
+    <flow id="f_N2J2_J1W1" type="mix" from="N2J2" to="J1W1" begin="0" end="86400" period="exp(0.0167)" departLane="best" departSpeed="max"/>  <!-- 60 авт./ч -->
+    <flow id="f_S2J2_J2N2" type="mix" from="S2J2" to="J2N2" begin="0" end="86400" period="exp(0.0444)" departLane="best" departSpeed="max"/>  <!-- 160 авт./ч -->
+    <flow id="f_S2J2_J1W1" type="mix" from="S2J2" to="J1W1" begin="0" end="86400" period="exp(0.0167)" departLane="best" departSpeed="max"/>  <!-- 60 авт./ч -->
+</routes>

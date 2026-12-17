@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Участки дорог: по две полосы в каждом направлении, 50 км/ч; priority=2 - главная улица -->
+<edges>
+    <edge id="W1J1" from="W1" to="J1" numLanes="2" speed="13.89" priority="2"/>
+    <edge id="J1W1" from="J1" to="W1" numLanes="2" speed="13.89" priority="2"/>
+    <edge id="J1J2" from="J1" to="J2" numLanes="2" speed="13.89" priority="2"/>
+    <edge id="J2J1" from="J2" to="J1" numLanes="2" speed="13.89" priority="2"/>
+    <edge id="J2E2" from="J2" to="E2" numLanes="2" speed="13.89" priority="2"/>
+    <edge id="E2J2" from="E2" to="J2" numLanes="2" speed="13.89" priority="2"/>
+    <edge id="N1J1" from="N1" to="J1" numLanes="2" speed="13.89" priority="1"/>
+    <edge id="J1N1" from="J1" to="N1" numLanes="2" speed="13.89" priority="1"/>
+    <edge id="S1J1" from="S1" to="J1" numLanes="2" speed="13.89" priority="1"/>
+    <edge id="J1S1" from="J1" to="S1" numLanes="2" speed="13.89" priority="1"/>
+    <edge id="N2J2" from="N2" to="J2" numLanes="2" speed="13.89" priority="1"/>
+    <edge id="J2N2" from="J2" to="N2" numLanes="2" speed="13.89" priority="1"/>
+    <edge id="S2J2" from="S2" to="J2" numLanes="2" speed="13.89" priority="1"/>
+    <edge id="J2S2" from="J2" to="S2" numLanes="2" speed="13.89" priority="1"/>
+</edges>

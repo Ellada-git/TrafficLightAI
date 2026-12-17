@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Узлы демонстрационной сети: два связанных перекрёстка J1 и J2 (шаг 300 м) -->
+<nodes>
+    <node id="J1" x="0" y="0" type="traffic_light" tl="J1"/>
+    <node id="J2" x="300" y="0" type="traffic_light" tl="J2"/>
+    <node id="W1" x="-250" y="0" type="priority"/>
+    <node id="N1" x="0" y="250" type="priority"/>
+    <node id="S1" x="0" y="-250" type="priority"/>
+    <node id="E2" x="550" y="0" type="priority"/>
+    <node id="N2" x="300" y="250" type="priority"/>
+    <node id="S2" x="300" y="-250" type="priority"/>
+</nodes>
